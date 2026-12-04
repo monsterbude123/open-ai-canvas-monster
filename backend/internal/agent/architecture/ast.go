@@ -454,6 +454,11 @@ func CheckDomainRegistry(backendRoot string, entries []DomainEntry) ([]Finding, 
 		if !dir.IsDir() {
 			continue
 		}
+		// go toolchain 忽略以 `_` 或 `.` 开头的目录，它们永远不可能是包目录，
+		// 因此不可能（也不应该）被域登记条目认领（例如物理搬出域的 internal/_detached）。
+		if strings.HasPrefix(dir.Name(), "_") || strings.HasPrefix(dir.Name(), ".") {
+			continue
+		}
 		if !domainDirectoryClaimed(dir.Name(), claimed) {
 			findings = append(findings, Finding{ID: "domains:uncovered:" + dir.Name(), Rule: "domain_registry", Value: 1, Limit: 0, Detail: "internal directory is not covered by any domain registry entry"})
 		}

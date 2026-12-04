@@ -70,14 +70,14 @@ func TestModuleAssemblyUnknownKeyDisabled(t *testing.T) {
 	}
 }
 
-// TestModuleAssemblyWorkerStartGuarded 断言 StartWorker 里四个域 worker 各自被
-// ModuleEnabled(对应 key) 包裹，其余 worker 不受影响（只断言这四个调用受守卫）。
+// TestModuleAssemblyWorkerStartGuarded 断言 StartWorker 里三个域 worker 各自被
+// ModuleEnabled(对应 key) 包裹，其余 worker 不受影响（只断言这三个调用受守卫）。
+// 灵感流域已由票 01-10 物理搬出，不再有 worker 装配点。
 func TestModuleAssemblyWorkerStartGuarded(t *testing.T) {
 	assertModuleGuards(t, []moduleGuardRule{
 		{file: "service.go", function: "StartWorker", key: "ecommerce", calls: []string{"startEcommerceSkillSyncWorker"}},
 		{file: "service.go", function: "StartWorker", key: "ark", calls: []string{"startArkPortraitWorker"}},
 		{file: "service.go", function: "StartWorker", key: "drama", calls: []string{"startDramaScheduler"}},
-		{file: "service.go", function: "StartWorker", key: "inspiration", calls: []string{"startInspirationFeedWorker"}},
 	})
 }
 
@@ -108,7 +108,6 @@ func TestModuleAssemblyDisabledWorkersDoNotPanic(t *testing.T) {
 		{"startEcommerceSkillSyncWorker", func() { svc.startEcommerceSkillSyncWorker(ctx) }},
 		{"startArkPortraitWorker", func() { svc.startArkPortraitWorker() }},
 		{"startDramaScheduler", func() { svc.startDramaScheduler() }},
-		{"startInspirationFeedWorker", func() { svc.startInspirationFeedWorker() }},
 	}
 	for _, starter := range starters {
 		func() {
@@ -142,32 +141,27 @@ func TestModuleAssemblyRouteGroupsGuarded(t *testing.T) {
 		{file: apiFile, function: "registerWorkbenchDomain", key: "workbench", calls: []string{"RegisterWorkbenchRoutes"}},
 		{file: apiFile, function: "registerTrafficDomain", key: "traffic", calls: []string{"RegisterSiteTrafficRoutes"}},
 		{file: apiFile, function: "registerArkDomain", key: "ark", calls: []string{"RegisterArkPortraitRoutes"}},
-		{file: apiFile, function: "registerPoselibDomain", key: "poselib", calls: []string{"RegisterPoseLibraryRoutes"}},
-		{file: apiFile, function: "registerInspirationDomain", key: "inspiration", calls: []string{"RegisterInspirationFeedRoutes"}},
 	})
 
 	// RegisterCanvasAPI 必须经分组函数装配：域路由的直接注册调用不得再出现在其中。
+	// 姿势库 / 灵感流两个域已由票 01-10 物理搬出，不再有路由装配点。
 	canvasAPI := loadModuleFunc(t, apiFile, "RegisterCanvasAPI")
 	direct := map[string]bool{
-		"RegisterProjectRoutes":         true,
-		"RegisterEcommerceRoutes":       true,
-		"RegisterEcommerceAgentRoutes":  true,
-		"RegisterTeamWorkspaceRoutes":   true,
-		"RegisterWorkbenchRoutes":       true,
-		"RegisterSiteTrafficRoutes":     true,
-		"RegisterArkPortraitRoutes":     true,
-		"RegisterPoseLibraryRoutes":     true,
-		"RegisterInspirationFeedRoutes": true,
+		"RegisterProjectRoutes":        true,
+		"RegisterEcommerceRoutes":      true,
+		"RegisterEcommerceAgentRoutes": true,
+		"RegisterTeamWorkspaceRoutes":  true,
+		"RegisterWorkbenchRoutes":      true,
+		"RegisterSiteTrafficRoutes":    true,
+		"RegisterArkPortraitRoutes":    true,
 	}
 	groups := map[string]bool{
-		"registerDramaDomain":       true,
-		"registerEcommerceDomain":   true,
-		"registerTeamsDomain":       true,
-		"registerWorkbenchDomain":   true,
-		"registerTrafficDomain":     true,
-		"registerArkDomain":         true,
-		"registerPoselibDomain":     true,
-		"registerInspirationDomain": true,
+		"registerDramaDomain":     true,
+		"registerEcommerceDomain": true,
+		"registerTeamsDomain":     true,
+		"registerWorkbenchDomain": true,
+		"registerTrafficDomain":   true,
+		"registerArkDomain":       true,
 	}
 	seenGroups := map[string]bool{}
 	for _, record := range moduleCallGuards(canvasAPI.fset, canvasAPI.decl.Body) {

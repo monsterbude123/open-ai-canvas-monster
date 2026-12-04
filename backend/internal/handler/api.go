@@ -51,8 +51,6 @@ func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 	RegisterSkillRoutes(api, svc)
 	RegisterAdminSkillRoutes(api, svc)
 	RegisterToolRoutes(api, svc)
-	registerPoselibDomain(api, svc)
-	registerInspirationDomain(api, svc)
 	RegisterUserDataRoutes(api, svc)
 	RegisterCanvasRealtimeRoutes(api, svc)
 	RegisterChunkedUploadRoutes(api, svc)
@@ -120,22 +118,6 @@ func registerArkDomain(api *gin.RouterGroup, svc *service.Service) {
 		return
 	}
 	RegisterArkPortraitRoutes(api, svc)
-}
-
-// registerPoselibDomain 注册姿势库域路由（档位关闭时整组不注册）。
-func registerPoselibDomain(api *gin.RouterGroup, svc *service.Service) {
-	if !app.ModuleEnabled("poselib") {
-		return
-	}
-	RegisterPoseLibraryRoutes(api, svc)
-}
-
-// registerInspirationDomain 注册灵感流域路由（档位关闭时整组不注册）。
-func registerInspirationDomain(api *gin.RouterGroup, svc *service.Service) {
-	if !app.ModuleEnabled("inspiration") {
-		return
-	}
-	RegisterInspirationFeedRoutes(api, svc)
 }
 
 func RegisterOpenAPIRoutes(api *gin.RouterGroup) {

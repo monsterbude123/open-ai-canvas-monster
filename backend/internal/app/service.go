@@ -15,12 +15,10 @@ import (
 	"yingce/backend/internal/billing"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/hooks"
-	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
 	"yingce/backend/internal/platform"
-	"yingce/backend/internal/poselibrary"
 	"yingce/backend/internal/prompts"
 	"yingce/backend/internal/providercatalog"
 	"yingce/backend/internal/repository"
@@ -89,20 +87,14 @@ type Service struct {
 	prompts                  *prompts.Service
 	auth                     *auth.Service
 	// authProvider 是认证切面的装配点：默认委托 authDomain()，可整体替换注入。
-	authProvider    AuthProvider
-	sms             *sms.Service
-	canvas          *canvas.Service
-	canvasRealtime  *canvas.RealtimeHub
-	workbench       *workbench.Service
-	poseLibrary     *poselibrary.Service
-	inspirationFeed *inspirations.Service
-	// leafDomainEnabled 控制叶子域是否装配：false 时对应字段保持 nil，
-	// 所有消费点按 nil 短路（叶子域可整域摘除，物理搬走见票 01-10）。
-	poseLibraryEnabled     bool
-	inspirationFeedEnabled bool
-	piRunnerMu             sync.Mutex
-	piRunnerWg             sync.WaitGroup
-	piRunners              map[string]context.CancelFunc
+	authProvider   AuthProvider
+	sms            *sms.Service
+	canvas         *canvas.Service
+	canvasRealtime *canvas.RealtimeHub
+	workbench      *workbench.Service
+	piRunnerMu     sync.Mutex
+	piRunnerWg     sync.WaitGroup
+	piRunners      map[string]context.CancelFunc
 	// piRunnerRestarts 记录审批恢复时旧会话仍在收尾的运行，旧会话退出后再启动一次。
 	piRunnerRestarts map[string]struct{}
 	piRunnersClosed  bool
@@ -189,9 +181,6 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 		}
 	}
 	service := &Service{repo: repo, dataDir: dataDir, activeStorageTests: make(map[string]bool), activeCancels: make(map[string]context.CancelFunc), agentConflictStreak: make(map[string]int), agentSchedulerWake: make(chan struct{}, 1), taskDispatcherWake: make(chan struct{}, 1), piRunners: make(map[string]context.CancelFunc), coordinator: coordinator, runtimeErr: err, pluginRuntime: pluginRuntime, pluginRuntimeErr: pluginRuntimeErr, paymentRegistry: paymentRegistry, workerID: newID(), routeCatalogTTL: 30 * time.Second, routeCatalogMaxStale: 5 * time.Minute, routeHealthBlocked: make(map[string]time.Time), geminiCacheLocks: make(map[string]*geminiCacheKeyLock)}
-	// 叶子域开关默认值：true = 现状行为（两个叶子域都装配）。
-	service.poseLibraryEnabled = true
-	service.inspirationFeedEnabled = true
 	// 计费切面：真实实现装配在组合根；按是否存在计费订单逐次选实现。
 	service.billingAspect = billing.NewCredit(service.repo, providerErrorJudge{})
 	service.taskBillingCoordinator = newTaskBillingCoordinatorWithAspect(service.repo, service.billingAspect)
@@ -210,24 +199,11 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.canvas = canvas.New(service.repo, canvasHost{svc: service})
 	service.canvasRealtime = canvasRealtime
 	service.workbench = workbench.New(service.repo, workbenchAdminGate{svc: service}, workbenchAdminGate{svc: service})
-	service.assembleLeafDomains()
 	service.platform = platform.New(service.repo, coordinator, platformHost{svc: service})
 	// 反向钩子装配：短剧 / 方舟 / 电商 / 团队四个非叶子域经 hooks 接口被核心调用，
 	// 核心不再硬引用域实现；适配器见 domain_hook_adapters.go。
 	service.hooks = service.defaultHooks()
 	return service
-}
-
-// assembleLeafDomains 按叶子域开关装配姿势库与灵感流两个叶子域：
-// 开关为 false 时对应字段保持 nil，两个 bridge 的委托方法按 nil 短路
-// （叶子域可整域摘除，物理搬走见票 01-10）。
-func (s *Service) assembleLeafDomains() {
-	if s.poseLibraryEnabled {
-		s.poseLibrary = poselibrary.New(s.repo, s.dataDir, poseLibraryAdminGate{svc: s})
-	}
-	if s.inspirationFeedEnabled {
-		s.inspirationFeed = inspirations.New(s.repo, inspirationFeedAdminGate{svc: s}, s.inspirationFeedLock, s.runWorkerLoop)
-	}
 }
 
 // authProviderFor 返回认证切面实现：未注入时惰性回退到默认实现（委托 authDomain()）。
@@ -301,9 +277,6 @@ func (s *Service) StartWorker() {
 	}
 	if ModuleEnabled("drama") {
 		s.startDramaScheduler()
-	}
-	if ModuleEnabled("inspiration") {
-		s.startInspirationFeedWorker()
 	}
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()
