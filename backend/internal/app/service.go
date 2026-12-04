@@ -14,6 +14,7 @@ import (
 	"yingce/backend/internal/auth"
 	"yingce/backend/internal/billing"
 	"yingce/backend/internal/canvas"
+	"yingce/backend/internal/hooks"
 	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
@@ -95,9 +96,13 @@ type Service struct {
 	workbench       *workbench.Service
 	poseLibrary     *poselibrary.Service
 	inspirationFeed *inspirations.Service
-	piRunnerMu      sync.Mutex
-	piRunnerWg      sync.WaitGroup
-	piRunners       map[string]context.CancelFunc
+	// leafDomainEnabled 控制叶子域是否装配：false 时对应字段保持 nil，
+	// 所有消费点按 nil 短路（叶子域可整域摘除，物理搬走见票 01-10）。
+	poseLibraryEnabled     bool
+	inspirationFeedEnabled bool
+	piRunnerMu             sync.Mutex
+	piRunnerWg             sync.WaitGroup
+	piRunners              map[string]context.CancelFunc
 	// piRunnerRestarts 记录审批恢复时旧会话仍在收尾的运行，旧会话退出后再启动一次。
 	piRunnerRestarts map[string]struct{}
 	piRunnersClosed  bool
@@ -129,6 +134,12 @@ type Service struct {
 	// dramaTails 跟踪调度循环之外的尾帧抽取；dramaBackgroundRunner 为空时用后台 worker，测试替换为同步执行。
 	dramaTails            dramaTailWorker
 	dramaBackgroundRunner func(fn func()) bool
+	// hooks 是核心→域反向钩子的注册表，语义边界如下：
+	//   - nil（部分单元测试直接构造 Service 字面量）→ 经 hooksRegistry() 惰性装配全域默认实现，
+	//     与改造前直接调用域方法的行为一致，不是"关闭态"；
+	//   - 显式装配（newService 或后续装配点赋非 nil 值）→ 以显式值为准，
+	//     字段留 nil 即表示该域关闭（走 hooks 包的 Noop），叶子域开关靠这条路径表达。
+	hooks *hooks.Registry
 }
 
 const taskWorkerConcurrency = 3
@@ -178,6 +189,9 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 		}
 	}
 	service := &Service{repo: repo, dataDir: dataDir, activeStorageTests: make(map[string]bool), activeCancels: make(map[string]context.CancelFunc), agentConflictStreak: make(map[string]int), agentSchedulerWake: make(chan struct{}, 1), taskDispatcherWake: make(chan struct{}, 1), piRunners: make(map[string]context.CancelFunc), coordinator: coordinator, runtimeErr: err, pluginRuntime: pluginRuntime, pluginRuntimeErr: pluginRuntimeErr, paymentRegistry: paymentRegistry, workerID: newID(), routeCatalogTTL: 30 * time.Second, routeCatalogMaxStale: 5 * time.Minute, routeHealthBlocked: make(map[string]time.Time), geminiCacheLocks: make(map[string]*geminiCacheKeyLock)}
+	// 叶子域开关默认值：true = 现状行为（两个叶子域都装配）。
+	service.poseLibraryEnabled = true
+	service.inspirationFeedEnabled = true
 	// 计费切面：真实实现装配在组合根；按是否存在计费订单逐次选实现。
 	service.billingAspect = billing.NewCredit(service.repo, providerErrorJudge{})
 	service.taskBillingCoordinator = newTaskBillingCoordinatorWithAspect(service.repo, service.billingAspect)
@@ -196,10 +210,24 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.canvas = canvas.New(service.repo, canvasHost{svc: service})
 	service.canvasRealtime = canvasRealtime
 	service.workbench = workbench.New(service.repo, workbenchAdminGate{svc: service}, workbenchAdminGate{svc: service})
-	service.poseLibrary = poselibrary.New(service.repo, service.dataDir, poseLibraryAdminGate{svc: service})
-	service.inspirationFeed = inspirations.New(service.repo, inspirationFeedAdminGate{svc: service}, service.inspirationFeedLock, service.runWorkerLoop)
+	service.assembleLeafDomains()
 	service.platform = platform.New(service.repo, coordinator, platformHost{svc: service})
+	// 反向钩子装配：短剧 / 方舟 / 电商 / 团队四个非叶子域经 hooks 接口被核心调用，
+	// 核心不再硬引用域实现；适配器见 domain_hook_adapters.go。
+	service.hooks = service.defaultHooks()
 	return service
+}
+
+// assembleLeafDomains 按叶子域开关装配姿势库与灵感流两个叶子域：
+// 开关为 false 时对应字段保持 nil，两个 bridge 的委托方法按 nil 短路
+// （叶子域可整域摘除，物理搬走见票 01-10）。
+func (s *Service) assembleLeafDomains() {
+	if s.poseLibraryEnabled {
+		s.poseLibrary = poselibrary.New(s.repo, s.dataDir, poseLibraryAdminGate{svc: s})
+	}
+	if s.inspirationFeedEnabled {
+		s.inspirationFeed = inspirations.New(s.repo, inspirationFeedAdminGate{svc: s}, s.inspirationFeedLock, s.runWorkerLoop)
+	}
 }
 
 // authProviderFor 返回认证切面实现：未注入时惰性回退到默认实现（委托 authDomain()）。
@@ -208,6 +236,30 @@ func (s *Service) authProviderFor() AuthProvider {
 		return s.authProvider
 	}
 	return defaultAuthProvider{s}
+}
+
+// hooksRegistry 返回钩子注册表：未显式装配（部分单元测试直接构造 Service 字面量）时
+// 惰性创建默认注册表并注册四个域实现，保持既有行为；显式装配时用显式值
+// （叶子域开关靠显式装配表达：Registry 里对应字段留 nil 即该域关闭、走 Noop）。
+//
+// 注意与 hooks.Registry 的 nil 安全契约的分工：Registry 的 For 方法对 nil Registry 和
+// nil 字段仍返回 Noop（契约不变），只是 app 侧不再把 nil Registry 直接传给它们。
+func (s *Service) hooksRegistry() *hooks.Registry {
+	if s.hooks != nil {
+		return s.hooks
+	}
+	return s.defaultHooks()
+}
+
+// defaultHooks 装配四个非叶子域（短剧 / 方舟 / 电商 / 团队）与站点流量叶子域的钩子实现。
+func (s *Service) defaultHooks() *hooks.Registry {
+	return &hooks.Registry{
+		AfterTask:   dramaAfterTaskHook{svc: s},
+		Portrait:    arkPortraitHook{svc: s},
+		Workbench:   ecommerceWorkbenchHook{svc: s},
+		Team:        teamAuthorizerHook{svc: s},
+		SiteTraffic: siteTrafficCleanerHook{svc: s},
+	}
 }
 
 // SetAuthProvider 供测试与受控嵌入方整体替换认证实现。

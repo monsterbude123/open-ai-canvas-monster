@@ -72,6 +72,7 @@
     {"domain":"电商知识","package":"internal/ecommerceknowledge","kind":"interface-first","evidence":"D-09 电商为实测非叶子需接口化，知识层随电商域一起接口化；D-14 复用既有 ecommerceknowledge 包；backend/internal/ecommerceknowledge/bundle.go:24 Snapshot"},
     {"domain":"电商技能","package":"internal/ecommerceskills","kind":"interface-first","evidence":"D-09 电商为实测非叶子需接口化，技能层随电商域一起接口化；D-14 复用既有 ecommerceskills 包；backend/internal/ecommerceskills/catalog.go:58 ManagedCatalog；backend/internal/ecommerceskills/source.go:11 methodDigest"},
     {"domain":"团队协作","package":"internal/app","kind":"interface-first","evidence":"D-09 域归属实测结论，团队为非叶子需接口化；D-05 团队模式由宿主编排，Agent 之间不直接互调；backend/internal/app/team_task.go:15 TeamWorkspaceTask"},
-    {"domain":"方舟资产","package":"internal/app","kind":"interface-first","evidence":"D-09 域归属实测结论，方舟为非叶子需接口化（Ark 私有素材与肖像资产组跨素材库/计费/生成，耦合在 app 单包内，先抽接口再摘除）；backend/internal/app/provider_ark_private_assets.go:371 callArkPrivateAssetAPI；backend/internal/app/ark_portraits.go:89 ArkPortraitOverview"}
+    {"domain":"方舟资产","package":"internal/app","kind":"interface-first","evidence":"D-09 域归属实测结论，方舟为非叶子需接口化（Ark 私有素材与肖像资产组跨素材库/计费/生成，耦合在 app 单包内，先抽接口再摘除）；backend/internal/app/provider_ark_private_assets.go:371 callArkPrivateAssetAPI；backend/internal/app/ark_portraits.go:89 ArkPortraitOverview"},
+    {"domain":"反向钩子契约","package":"internal/hooks","kind":"interface-first","evidence":"票 01-04 T1：核心（task/provider/creation）不再硬引用短剧/方舟/电商/团队四个非叶子域，改为经本包接口调用；本包不 import app/service（CheckDomainImports 门禁覆盖），域实现由 app 组合根装配；backend/internal/hooks/domain_hooks.go:39 Registry；backend/internal/app/domain_hook_adapters.go:11 dramaAfterTaskHook"}
   ]
 }
