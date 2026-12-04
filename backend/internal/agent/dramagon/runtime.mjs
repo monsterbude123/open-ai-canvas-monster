@@ -17,8 +17,9 @@
 
 import { createInterface } from "node:readline";
 
-// 与 backend/internal/agent/contract/contract.go 的 ContractVersion 对齐。
-const CONTRACT_VERSION = 1;
+import { CONTRACT_VERSION, createRegistry, registerAdapter, resolveAdapter } from "./adapters/registry.mjs";
+import { dshAdapter } from "./adapters/dsh.mjs";
+
 const DEFAULT_ADAPTER = "pi";
 
 function emit(event, payload = {}) {
@@ -38,24 +39,8 @@ function messageOf(error) {
 
 // adapter 注册表：形状照 contract.go 的 Adapter（name / contractVersion / project）。
 // run 是骨架的执行钩子，不属于契约面；缺省 run 表示「只声明、尚未实现」。
-const adapters = new Map();
-
-function registerAdapter(adapter) {
-  if (!adapter || typeof adapter.name !== "string" || adapter.name === "") {
-    throw new Error("adapter must declare a name");
-  }
-  if (adapter.contractVersion !== CONTRACT_VERSION) {
-    throw new Error(`adapter ${adapter.name} must implement contract version ${CONTRACT_VERSION}`);
-  }
-  if (typeof adapter.project !== "function") {
-    throw new Error(`adapter ${adapter.name} must implement project`);
-  }
-  adapters.set(adapter.name, adapter);
-}
-
-function resolveAdapter(name) {
-  return adapters.get(name);
-}
+// 校验（声明的 capability 必须有实现）集中在 adapters/registry.mjs。
+const registry = createRegistry();
 
 // 骨架的审批触发器：request.permissions.pause === "model" | "tool"。
 // 两种形状照 pi：模型步暂停只带 reason（agent-runtime.mjs:173），
@@ -74,6 +59,7 @@ function firstToolName(request) {
 const piAdapter = {
   name: "pi",
   contractVersion: CONTRACT_VERSION,
+  capabilities: ["events", "run"],
   project(raw) {
     if (!raw || typeof raw !== "object") return null;
     switch (raw.type) {
@@ -123,17 +109,9 @@ const piAdapter = {
   },
 };
 
-// dsh 占位 adapter：只声明契约面，不实现真实调用（没有 run）。
-const dshAdapter = {
-  name: "dsh",
-  contractVersion: CONTRACT_VERSION,
-  project() {
-    return null;
-  },
-};
-
-registerAdapter(piAdapter);
-registerAdapter(dshAdapter);
+// dsh adapter 由 adapters/dsh.mjs 提供：拉起 dsh 并把 NDJSON 翻译成契约事件。
+registerAdapter(registry, piAdapter);
+registerAdapter(registry, dshAdapter);
 
 function emitProjected(projected) {
   const { event, ...payload } = projected;
@@ -159,8 +137,10 @@ function handleLine(line) {
   const name = typeof request.adapter === "string" && request.adapter.trim() !== ""
     ? request.adapter.trim()
     : DEFAULT_ADAPTER;
-  const adapter = resolveAdapter(name);
-  if (!adapter) {
+  let adapter;
+  try {
+    adapter = resolveAdapter(registry, name);
+  } catch {
     fail(`unknown Agent runtime adapter: ${name}`);
     return;
   }
@@ -168,17 +148,24 @@ function handleLine(line) {
     fail(`Agent runtime adapter ${name} is declared but not implemented`);
     return;
   }
-  for (const raw of adapter.run(request)) {
+  // run 的两种形态（见 adapters/registry.mjs）：返回 Promise 的 adapter 自己投影并通过
+  // emit 写出契约事件；返回原生事件序列的由宿主逐条 project 后写出。
+  const result = adapter.run(request, emitProjected);
+  if (result && typeof result.then === "function") {
+    return result;
+  }
+  for (const raw of result) {
     const projected = adapter.project(raw);
     if (projected) emitProjected(projected);
   }
+  return undefined;
 }
 
 async function main() {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of lines) {
     if (line.trim() === "") continue;
-    handleLine(line);
+    await handleLine(line);
   }
 }
 

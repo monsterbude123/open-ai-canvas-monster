@@ -83,12 +83,15 @@ test("adapter 注册表按 name 解析", async () => {
   const pi = await runRuntime([processRequest({ adapter: "pi" })]);
   assert.equal(eventsOfKind(pi.events, "settled").length, 1);
 
-  // dsh 已注册但只声明契约面、没有实现执行钩子：解析成功，执行明确失败。
+  // dsh 自 01-07 起是真实 adapter（spawn dsh 进程）：本用例只断言「注册表能按 name
+  // 解析出 adapter」，不依赖本机是否装了可用的 dsh —— 装了会走真实执行并回 settled，
+  // 没装则 spawn 失败回 runtime_error，两条路径都不该让解析本身失败。
   const dsh = await runRuntime([processRequest({ adapter: "dsh" })]);
-  const dshErrors = eventsOfKind(dsh.events, "runtime_error");
-  assert.equal(dshErrors.length, 1);
-  assert.match(dshErrors[0].message, /dsh is declared but not implemented/);
-  assert.equal(eventsOfKind(dsh.events, "settled").length, 0);
+  const dshKinds = new Set(dsh.events.map((event) => event.event));
+  assert.ok(
+    dshKinds.has("settled") || dshKinds.has("runtime_error"),
+    `dsh 应被解析并给出终局事件，实际: ${[...dshKinds].join(",")}`,
+  );
 
   // 未注册的名字：注册表解析失败。
   const unknown = await runRuntime([processRequest({ adapter: "nope" })]);
@@ -137,10 +140,11 @@ test("多条 JSONL 请求逐行应答", async () => {
   assert.equal(eventsOfKind(events, "runtime_error").length, 0);
 });
 
-// 反例：没有 settled 的应答（未知 adapter / 未实现 adapter / 畸形输入）会让 Go 侧
-// ReadOutput 返回错误——上面三个用例已经断言这些路径 eventsOfKind(settled) 为 0。
+// 反例：没有 settled 的应答（未知 adapter / 畸形输入）会让 Go 侧
+// ReadOutput 返回错误——上面用例已经断言这些路径 eventsOfKind(settled) 为 0。
+// dsh 不在此列：它是真实 adapter，本机装了 dsh 会正常回 settled。
 test("缺 settled 的应答必然让 Go 侧判失败", async () => {
-  for (const line of ["{not json", processRequest({ adapter: "nope" }), processRequest({ adapter: "dsh" })]) {
+  for (const line of ["{not json", processRequest({ adapter: "nope" })]) {
     const { events } = await runRuntime([line]);
     assert.equal(eventsOfKind(events, "settled").length, 0, `line: ${line}`);
     assert.ok(eventsOfKind(events, "runtime_error").length > 0, `line: ${line}`);
