@@ -269,7 +269,7 @@ func RegisterAdminRoutes(r *gin.RouterGroup, svc *service.Service) {
 
 func RegisterSystemProxyRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.Any("/ai/system/:channelId/*path", func(c *gin.Context) {
-		user, err := currentUser(c, svc)
+		user, err := systemProxyCurrentUser(c, svc, c.Param("channelId"))
 		if err != nil {
 			failService(c, err)
 			return
@@ -293,7 +293,7 @@ func SystemProxyNoRouteHandler(svc *service.Service) gin.HandlerFunc {
 			fail(c, http.StatusNotFound, errors.New("请求不存在"))
 			return
 		}
-		user, err := currentUser(c, svc)
+		user, err := systemProxyCurrentUser(c, svc, channelID)
 		if err != nil {
 			failService(c, err)
 			return
@@ -670,6 +670,47 @@ func currentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
 		return nil, service.Forbidden("账号已切换，请重新加载后重试")
 	}
 	return user, nil
+}
+
+// systemProxyCurrentUser 解析系统渠道代理的调用者：先认 session cookie（现状路径），
+// cookie 不成立时再认 Authorization: Bearer <API Key>。API Key 通道默认关闭，
+// 未按渠道开启时 Bearer 头不生效。两者都失败时返回 cookie 路径的错误，
+// 保持既有错误码与文案不变。限流与渠道准入仍在 proxySystemRequestPath 内按 user.ID 统一执行。
+func systemProxyCurrentUser(c *gin.Context, svc *service.Service, channelID string) (*model.User, error) {
+	user, cookieErr := currentUser(c, svc)
+	if cookieErr == nil {
+		return user, nil
+	}
+	// 先看有没有 Bearer 头再读配置：只带 cookie（或什么都不带）的请求不增加任何数据库读取。
+	rawKey, ok := bearerCredential(c)
+	if !ok {
+		return nil, cookieErr
+	}
+	if !svc.APIKeyAuthChannelEnabled(channelID) {
+		return nil, cookieErr
+	}
+	apiKeyUser, keyErr := svc.APIKeyAuthUser(rawKey)
+	if keyErr != nil || apiKeyUser == nil {
+		return nil, cookieErr
+	}
+	if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && expected != apiKeyUser.ID {
+		return nil, service.Forbidden("账号已切换，请重新加载后重试")
+	}
+	return apiKeyUser, nil
+}
+
+// bearerCredential 取出 Authorization 头里的 Bearer 凭据；形状不对直接拒绝。
+// 前缀与格式校验由 service 侧统一负责，这里不复制 Key 规则。
+func bearerCredential(c *gin.Context) (string, bool) {
+	scheme, value, ok := strings.Cut(strings.TrimSpace(c.GetHeader("Authorization")), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 512 || strings.ContainsAny(value, "\r\n") {
+		return "", false
+	}
+	return value, true
 }
 
 func sessionCookie(c *gin.Context) string {

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"yingce/backend/internal/agent/contract"
 )
 
 const requestLimit = 32 << 20
@@ -33,8 +35,11 @@ type Bridge struct {
 }
 
 type ProcessRequest struct {
-	BridgeURL     string           `json:"bridgeURL"`
-	BridgeToken   string           `json:"bridgeToken"`
+	BridgeURL   string `json:"bridgeURL"`
+	BridgeToken string `json:"bridgeToken"`
+	// Runtime 选择 runtime 实现（runtimeRegistry 的 key）。留空走默认 pi，
+	// 旧调用方不需要改；名字同时是 Node 侧 adapter 注册表的 key。
+	Runtime       string           `json:"runtime,omitempty"`
 	SessionJSONL  string           `json:"sessionJSONL,omitempty"`
 	SessionID     string           `json:"sessionId,omitempty"`
 	UserID        string           `json:"userId,omitempty"`
@@ -60,7 +65,42 @@ type BridgeServer struct {
 	Close func()
 }
 
+// runtimeKind 是一个可被拉起的 runtime 实现：入口文件名 + 目录探测。
+type runtimeKind struct {
+	entry   string
+	resolve func() (string, error)
+}
+
+// runtimeRegistry 是 D-16 的注册表：请求里的 runtime 标识在这里解析，
+// 不按名字写 if 分支。新增 runtime 只需登记一条，key 同时是 Node 侧
+// adapter 注册表的 key。
+var runtimeRegistry = map[string]runtimeKind{
+	"pi":       {entry: "agent-runtime.mjs", resolve: RuntimeDir},
+	"dramagon": {entry: "runtime.mjs", resolve: DramagonDir},
+}
+
+// defaultRuntime 是请求未指定 runtime 时使用的实现。
+const defaultRuntime = "pi"
+
+// resolveRuntime 按注册表解析 runtime 标识；未知标识是明确错误，不静默回退。
+func resolveRuntime(name string) (runtimeKind, error) {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		key = defaultRuntime
+	}
+	kind, ok := runtimeRegistry[key]
+	if !ok {
+		return runtimeKind{}, fmt.Errorf("unknown Agent runtime %q", key)
+	}
+	return kind, nil
+}
+
 func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
+	// 先解析 runtime：未知标识不必占用进程名额。
+	kind, err := resolveRuntime(request.Runtime)
+	if err != nil {
+		return err
+	}
 	release, err := acquireAgentProcess(ctx)
 	if err != nil {
 		return err
@@ -69,7 +109,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	if bridge.Model == nil || bridge.Tool == nil || bridge.Event == nil {
 		return errors.New("agent bridge handlers are incomplete")
 	}
-	runtimeDir, err := RuntimeDir()
+	runtimeDir, err := kind.resolve()
 	if err != nil {
 		return err
 	}
@@ -92,7 +132,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		return fmt.Errorf("create Agent runtime directory: %w", err)
 	}
 	defer directory.cleanup()
-	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), filepath.Join(runtimeDir, "agent-runtime.mjs"))
+	cmd := exec.CommandContext(ctx, "node", "--max-old-space-size="+nodeMemoryMB(), filepath.Join(runtimeDir, kind.entry))
 	cmd.Dir = runtimeDir
 	cmd.WaitDelay = 5 * time.Second
 	// 环境变量白名单。父进程创建并回收本轮目录，不使用服务端数据目录。
@@ -208,18 +248,28 @@ func ReadOutput(stdout io.Reader) error {
 	var settled bool
 	for scanner.Scan() {
 		var event struct {
-			Event   string `json:"event"`
-			Message string `json:"message"`
+			Event      string `json:"event"`
+			Message    string `json:"message"`
+			Reason     string `json:"reason"`
+			ApprovalID string `json:"approvalId"`
+			ToolName   string `json:"toolName"`
+			CallID     string `json:"callId"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			lastError = fmt.Errorf("decode Agent runtime event: %w", err)
 			continue
 		}
-		if event.Event == "runtime_error" || event.Event == "bridge_error" {
+		switch contract.EventKind(event.Event) {
+		case contract.EventRuntimeError, contract.EventBridgeError:
 			lastError = errors.New(firstNonEmpty(event.Message, "Agent runtime failed"))
-		}
-		if event.Event == "settled" {
+		case contract.EventSettled:
 			settled = true
+		case contract.EventApprovalWait:
+			// 审批等待不是失败：只识别并记录，不写 lastError。
+			// 运行时随后仍会发 settled，settled 判定保持不变。
+			slog.Debug("Agent runtime is waiting for approval",
+				"reason", event.Reason, "approvalId", event.ApprovalID,
+				"toolName", event.ToolName, "callId", event.CallID)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -259,20 +309,37 @@ func BridgeCall(w http.ResponseWriter, r *http.Request, expectedToken string, ha
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func RuntimeDir() (string, error) {
-	candidates := []string{os.Getenv("CANVAS_PI_RUNTIME_DIR"), "/app/backend/agent-runtime/pi"}
+// probeRuntimeDir 按「环境变量 → 容器路径 → 源码相对路径」探测 runtime 目录，
+// 以入口文件存在为准。pi 与 dramagon 共用同一套判定。
+func probeRuntimeDir(envName, containerDir, sourceRelative, entry string) (string, bool) {
+	candidates := []string{os.Getenv(envName), containerDir}
 	if _, source, _, ok := runtime.Caller(0); ok {
-		candidates = append(candidates, filepath.Clean(filepath.Join(filepath.Dir(source), "../../../agent-runtime/pi")))
+		candidates = append(candidates, filepath.Clean(filepath.Join(filepath.Dir(source), sourceRelative)))
 	}
 	for _, candidate := range candidates {
 		if candidate == "" {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(candidate, "agent-runtime.mjs")); err == nil && !info.IsDir() {
-			return candidate, nil
+		if info, err := os.Stat(filepath.Join(candidate, entry)); err == nil && !info.IsDir() {
+			return candidate, true
 		}
 	}
+	return "", false
+}
+
+func RuntimeDir() (string, error) {
+	if dir, ok := probeRuntimeDir("CANVAS_PI_RUNTIME_DIR", "/app/backend/agent-runtime/pi", "../../../agent-runtime/pi", "agent-runtime.mjs"); ok {
+		return dir, nil
+	}
 	return "", errors.New("agent runtime files are missing; set CANVAS_PI_RUNTIME_DIR")
+}
+
+// DramagonDir 定位 Dramagon runtime 骨架目录，与 pi 探测并列。
+func DramagonDir() (string, error) {
+	if dir, ok := probeRuntimeDir("CANVAS_DRAMAGON_RUNTIME_DIR", "/app/backend/internal/agent/dramagon", "../dramagon", "runtime.mjs"); ok {
+		return dir, nil
+	}
+	return "", errors.New("dramagon runtime files are missing; set CANVAS_DRAMAGON_RUNTIME_DIR")
 }
 
 const (

@@ -1,0 +1,148 @@
+// Dramagon 骨架的协议层验收：node --test。
+//
+// 关注点只有一个——Go 侧 backend/internal/agent/runtime/runtime.go 的 ReadOutput
+// 能否正确消费骨架的 stdout：settled → nil；runtime_error / bridge_error → error；
+// approval_wait → 识别但不当作错误。
+//
+// 反例（Go 侧判定）：骨架若只发 progress 就退出、从不发 settled，
+// ReadOutput 会返回 "agent runtime closed before settled: unexpected EOF"，
+// 整轮运行被判失败。所以下面每个成功用例都必须断言 settled 真的出现了。
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const runtimePath = join(dirname(fileURLToPath(import.meta.url)), "runtime.mjs");
+
+// 喂若干行 JSONL 给骨架，收集 stdout 的 JSONL 事件。
+function runRuntime(lines) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [runtimePath], { stdio: ["pipe", "pipe", "inherit"] });
+    let stdout = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const events = stdout
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => JSON.parse(line));
+      resolve({ code, events });
+    });
+    for (const line of lines) child.stdin.write(`${line}\n`);
+    child.stdin.end();
+  });
+}
+
+// 一条合法 ProcessRequest 形状的请求（字段名照 Go 侧 ProcessRequest 的 json tag）。
+function processRequest(overrides = {}) {
+  return JSON.stringify({
+    bridgeURL: "http://127.0.0.1:1",
+    bridgeToken: "t".repeat(64),
+    prompt: "hello",
+    systemPrompt: "",
+    tools: [{ name: "canvas_apply_ops" }],
+    model: { id: "m" },
+    ...overrides,
+  });
+}
+
+function eventsOfKind(events, kind) {
+  return events.filter((event) => event.event === kind);
+}
+
+test("合法 ProcessRequest 输出 settled", async () => {
+  const { code, events } = await runRuntime([processRequest()]);
+  assert.equal(eventsOfKind(events, "settled").length, 1, `events: ${JSON.stringify(events)}`);
+  assert.equal(eventsOfKind(events, "runtime_error").length, 0);
+  assert.equal(code, 0);
+});
+
+test("畸形 JSON 输出 runtime_error 且带 message", async () => {
+  const { code, events } = await runRuntime(["{not json"]);
+  const errors = eventsOfKind(events, "runtime_error");
+  assert.equal(errors.length, 1, `events: ${JSON.stringify(events)}`);
+  assert.equal(typeof errors[0].message, "string");
+  assert.notEqual(errors[0].message, "");
+  assert.equal(eventsOfKind(events, "settled").length, 0);
+  assert.equal(code, 1);
+});
+
+test("非对象输入输出 runtime_error", async () => {
+  const { events } = await runRuntime(["[1,2,3]"]);
+  const errors = eventsOfKind(events, "runtime_error");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /must be a JSON object/);
+});
+
+test("adapter 注册表按 name 解析", async () => {
+  const pi = await runRuntime([processRequest({ adapter: "pi" })]);
+  assert.equal(eventsOfKind(pi.events, "settled").length, 1);
+
+  // dsh 已注册但只声明契约面、没有实现执行钩子：解析成功，执行明确失败。
+  const dsh = await runRuntime([processRequest({ adapter: "dsh" })]);
+  const dshErrors = eventsOfKind(dsh.events, "runtime_error");
+  assert.equal(dshErrors.length, 1);
+  assert.match(dshErrors[0].message, /dsh is declared but not implemented/);
+  assert.equal(eventsOfKind(dsh.events, "settled").length, 0);
+
+  // 未注册的名字：注册表解析失败。
+  const unknown = await runRuntime([processRequest({ adapter: "nope" })]);
+  const unknownErrors = eventsOfKind(unknown.events, "runtime_error");
+  assert.equal(unknownErrors.length, 1);
+  assert.match(unknownErrors[0].message, /unknown Agent runtime adapter: nope/);
+  assert.equal(eventsOfKind(unknown.events, "settled").length, 0);
+});
+
+// Go 侧用 runtime 选实现（拉起哪个入口文件），骨架用 adapter 选内部 adapter；
+// 两个命名空间不能互相解释：runtime: "dramagon" 落到骨架里必须仍是默认 adapter。
+test("runtime 字段不参与 adapter 解析", async () => {
+  const { code, events } = await runRuntime([processRequest({ runtime: "dramagon" })]);
+  assert.equal(eventsOfKind(events, "settled").length, 1, `events: ${JSON.stringify(events)}`);
+  assert.equal(eventsOfKind(events, "runtime_error").length, 0);
+  assert.equal(code, 0);
+});
+
+test("approval_wait 两种形状都不破坏 settled 判定", async () => {
+  const model = await runRuntime([processRequest({ permissions: { pause: "model" } })]);
+  const modelWaits = eventsOfKind(model.events, "approval_wait");
+  assert.equal(modelWaits.length, 1);
+  assert.equal(modelWaits[0].reason, "awaiting_approval");
+  assert.equal(modelWaits[0].approvalId, undefined);
+  assert.equal(eventsOfKind(model.events, "settled").length, 1);
+
+  const tool = await runRuntime([
+    processRequest({
+      permissions: { pause: "tool", approvalId: "approval-7", callId: "call-9" },
+      tools: [{ name: "canvas_apply_ops" }],
+    }),
+  ]);
+  const toolWaits = eventsOfKind(tool.events, "approval_wait");
+  assert.equal(toolWaits.length, 1);
+  assert.equal(toolWaits[0].approvalId, "approval-7");
+  assert.equal(toolWaits[0].toolName, "canvas_apply_ops");
+  assert.equal(toolWaits[0].callId, "call-9");
+  assert.equal(eventsOfKind(tool.events, "settled").length, 1);
+  // 审批等待不是失败：骨架不得因为它改退出码。
+  assert.equal(tool.code, 0);
+});
+
+test("多条 JSONL 请求逐行应答", async () => {
+  const { events } = await runRuntime([processRequest(), processRequest({ adapter: "pi" })]);
+  assert.equal(eventsOfKind(events, "settled").length, 2);
+  assert.equal(eventsOfKind(events, "runtime_error").length, 0);
+});
+
+// 反例：没有 settled 的应答（未知 adapter / 未实现 adapter / 畸形输入）会让 Go 侧
+// ReadOutput 返回错误——上面三个用例已经断言这些路径 eventsOfKind(settled) 为 0。
+test("缺 settled 的应答必然让 Go 侧判失败", async () => {
+  for (const line of ["{not json", processRequest({ adapter: "nope" }), processRequest({ adapter: "dsh" })]) {
+    const { events } = await runRuntime([line]);
+    assert.equal(eventsOfKind(events, "settled").length, 0, `line: ${line}`);
+    assert.ok(eventsOfKind(events, "runtime_error").length > 0, `line: ${line}`);
+  }
+});
