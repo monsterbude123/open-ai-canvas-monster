@@ -290,12 +290,21 @@ func (s *Service) StartWorker() {
 	s.startResourceOffloadWorker()
 	s.startResourceThumbnailWorker()
 	s.startSkillSyncWorker(ctx)
-	s.startEcommerceSkillSyncWorker(ctx)
+	// 域 worker 按部署档位装配：档位关闭时该域的 worker 不启动（关档是不装配，不是启动后空转）。
+	if ModuleEnabled("ecommerce") {
+		s.startEcommerceSkillSyncWorker(ctx)
+	}
 	s.startPaymentWorker(ctx)
 	s.startBillingAutoRefundWorker()
-	s.startArkPortraitWorker()
-	s.startDramaScheduler()
-	s.startInspirationFeedWorker()
+	if ModuleEnabled("ark") {
+		s.startArkPortraitWorker()
+	}
+	if ModuleEnabled("drama") {
+		s.startDramaScheduler()
+	}
+	if ModuleEnabled("inspiration") {
+		s.startInspirationFeedWorker()
+	}
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()
 	go s.syncAgentSessionLimit()

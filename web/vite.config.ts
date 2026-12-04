@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 import { startupChunks } from "./build/startup-chunks";
 import { resilientPreload } from "./build/resilient-preload";
 import { inspirationContent } from "./build/inspiration-content";
+import { DEPLOY_MODULES as deployModules } from "./src/lib/deploy-modules.generated";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const appVersion = process.env.CANVAS_BUILD_VERSION?.trim() || readFileSync(resolve(webDir, "../VERSION"), "utf8").trim();
@@ -23,6 +24,16 @@ export default defineConfig({
         "import.meta.env.VITE_APP_VERSION": JSON.stringify(appVersion),
         "import.meta.env.VITE_BUILD_COMMIT": JSON.stringify(buildCommit),
         "import.meta.env.VITE_BUILD_TIME": JSON.stringify(buildTime),
+        // 部署档位模块开关：注入字面量而不是运行时读取，被关域的 import() 才是死分支，
+        // 摇树能连同 chunk 一起删掉（生成器见 backend/cmd/deploy-profile）。
+        __M_DRAMA__: JSON.stringify(deployModules.drama),
+        __M_ECOMMERCE__: JSON.stringify(deployModules.ecommerce),
+        __M_TEAMS__: JSON.stringify(deployModules.teams),
+        __M_WORKBENCH__: JSON.stringify(deployModules.workbench),
+        __M_TRAFFIC__: JSON.stringify(deployModules.traffic),
+        __M_ARK__: JSON.stringify(deployModules.ark),
+        __M_POSELIB__: JSON.stringify(deployModules.poselib),
+        __M_INSPIRATION__: JSON.stringify(deployModules.inspiration),
     },
     server: {
         proxy: {

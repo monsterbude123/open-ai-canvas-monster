@@ -18,9 +18,16 @@ import { isGuestWorkspacePath } from "@/lib/guest-workspace";
 import { teamIdFromPath } from "@/lib/team-query-keys";
 import { workspacePagePath, workspaceTeamId } from "@/lib/workspace-routes";
 
+// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
+// 必须是构建期常量：被关域的路由工厂不可达，摇树才能连同其中的 import() 一起删掉。
+declare const __M_DRAMA__: boolean;
+declare const __M_ECOMMERCE__: boolean;
+declare const __M_WORKBENCH__: boolean;
+
 const AdminPage = preloadableLazy(() => import("@/pages/admin"));
-const EcommerceManagementPage = lazyAdminPage(() => import("@/pages/admin/ecommerce-management-page"));
-const EcommerceAgentConfigPage = lazyAdminPage(() => import("@/pages/admin/ecommerce-agent-config-page"));
+// 关域时整段是死代码（define 注入字面量），其中的 import() 不会登记成 chunk。
+// 调用点留在原来的声明位置：后台域页面的动态入口仍按原顺序登记，减少对拆包分组的扰动。
+const ecommerceAdminRouteList = __M_ECOMMERCE__ ? ecommerceAdminRoutes() : [];
 const AnalyticsPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.AnalyticsPage })));
 const TrafficPage = lazyAdminPage(() => import("@/pages/admin/traffic/traffic-page"));
 const AnnouncementsPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.AnnouncementsPage })));
@@ -53,7 +60,7 @@ const StorageSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/s
 const ArkPrivateAssetsSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/ark-private-assets-settings-page"));
 const ResponseInterceptionSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/response-interception-settings-page"));
 const ThirdPartySettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/libtv-settings-page"));
-const WorkbenchToolsPage = lazyAdminPage(() => import("@/pages/admin/workbench-tools/workbench-tools-page"));
+const workbenchAdminRouteList = __M_WORKBENCH__ ? workbenchAdminRoutes() : [];
 const PoseLibraryAdminPage = lazyAdminPage(() => import("@/pages/admin/pose-library/pose-library-page"));
 const SystemUpdatePage = lazyAdminPage(() => import("@/pages/admin/settings/system-update-page"));
 const SystemPerformancePage = lazyAdminPage(() => import("@/pages/admin/settings/system-performance-page"));
@@ -70,18 +77,12 @@ const CanvasProjectPage = workspaceRoutePages.canvasProject;
 const SharedCanvasPage = preloadableLazy(() => import("@/pages/canvas/shared"));
 const ArkPortraitResultPage = preloadableLazy(() => import("@/pages/ark-portrait-result"));
 const CreatePage = workspaceRoutePages.create;
-const EcommercePage = workspaceRoutePages.ecommerce;
-const ImageWorkbenchPage = workspaceRoutePages.imageWorkbench;
-const VideoWorkbenchPage = workspaceRoutePages.videoWorkbench;
 const NotFound = preloadableLazy(() => import("@/pages/not-found"));
 const SkillsPage = workspaceRoutePages.skills;
 const SkillWorkbenchPage = workspaceRoutePages.skillWorkbench;
 const PluginsPage = workspaceRoutePages.plugins;
 const EagleLibraryPage = workspaceRoutePages.eagleLibrary;
 const TasksPage = workspaceRoutePages.tasks;
-const ProjectsPage = workspaceRoutePages.projects;
-const ProjectDetailPage = workspaceRoutePages.projectDetail;
-const ProjectCreatePage = workspaceRoutePages.projectCreate;
 const SettingsPage = workspaceRoutePages.settings;
 const ReferralPage = workspaceRoutePages.referral;
 const AdminReferralPage = lazyAdminPage(() => import("@/pages/admin/referral/referral-admin-page"));
@@ -142,6 +143,105 @@ function devRoutes() {
     ];
 }
 
+/**
+ * 部署档位关域：被关域的路由项连同它们的 import() 一起写在函数体内，只有 __M_X__ 为真时才调用。
+ * define 把常量替换成字面量后调用点不可达，摇树会连同其中的动态 import 一起删除，对应 chunk 不进 dist。
+ * 与 devRoutes 同理：lazy 提到模块顶层常量就会被静态分析成真实 chunk。
+ * 路由项整体省略（不置 null）：被关域的路由必须从路由表里消失。
+ * 页面组件来自 workspaceRoutePages 的条件展开，这里只有模块开启时才调用，非空断言成立。
+ */
+function ecommerceWorkspaceRoutes(): RouteObject[] {
+    const EcommercePage = workspaceRoutePages.ecommerce!;
+    return [{ path: "/ecommerce", element: <RequireAuth>{deferred(<EcommercePage />)}</RequireAuth> }];
+}
+
+function ecommerceAdminRoutes(): RouteObject[] {
+    const EcommerceManagementPage = lazyAdminPage(() => import("@/pages/admin/ecommerce-management-page"));
+    const EcommerceAgentConfigPage = lazyAdminPage(() => import("@/pages/admin/ecommerce-agent-config-page"));
+    return [
+        { path: "ecommerce", element: <Navigate to="/admin/ecommerce/agent" replace /> },
+        { path: "ecommerce/agent", element: <EcommerceAgentConfigPage /> },
+        { path: "ecommerce/library", element: <EcommerceManagementPage /> },
+        { path: "ecommerce/library/skills", element: <EcommerceManagementPage /> },
+        { path: "ecommerce/library/categories", element: <EcommerceManagementPage /> },
+        // 旧地址：知识库、Skills、品类并入「知识与技能」，小夜设置并入「电商 Agent 配置」
+        { path: "ecommerce/skills", element: <Navigate to="/admin/ecommerce/library/skills" replace /> },
+        { path: "ecommerce/categories", element: <Navigate to="/admin/ecommerce/library/categories" replace /> },
+        { path: "ecommerce-knowledge", element: <Navigate to="/admin/ecommerce/library" replace /> },
+        { path: "ecommerce-skills", element: <Navigate to="/admin/ecommerce/library/skills" replace /> },
+        { path: "ecommerce-categories", element: <Navigate to="/admin/ecommerce/library/categories" replace /> },
+    ];
+}
+
+function workbenchWorkspaceRoutes(): RouteObject[] {
+    const ImageWorkbenchPage = workspaceRoutePages.imageWorkbench!;
+    const VideoWorkbenchPage = workspaceRoutePages.videoWorkbench!;
+    return [
+        {
+            path: "/toolbox/image",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="imageWorkbenchEnabled">{deferred(<ImageWorkbenchPage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        {
+            path: "/toolbox/video",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="videoWorkbenchEnabled">{deferred(<VideoWorkbenchPage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+    ];
+}
+
+function workbenchAdminRoutes(): RouteObject[] {
+    const WorkbenchToolsPage = lazyAdminPage(() => import("@/pages/admin/workbench-tools/workbench-tools-page"));
+    return [{ path: "workbench-tools", element: <WorkbenchToolsPage /> }];
+}
+
+function dramaWorkspaceRoutes(): RouteObject[] {
+    const ProjectsPage = workspaceRoutePages.projects!;
+    const ProjectDetailPage = workspaceRoutePages.projectDetail!;
+    const ProjectCreatePage = workspaceRoutePages.projectCreate!;
+    return [
+        {
+            path: "/projects",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectsPage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        {
+            path: "/projects/new",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectCreatePage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        {
+            path: "/projects/:projectId",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        {
+            path: "/projects/:projectId/e/:episodeId",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        { path: "/projects/:projectId/*", element: <Navigate to=".." relative="path" replace /> },
+    ];
+}
+
 const routes: RouteObject[] = [
     {
         element: <AuthScene />,
@@ -162,23 +262,8 @@ const routes: RouteObject[] = [
         children: [
             { path: "/", element: deferred(<CreatePage />) },
             { path: "/create", element: deferred(<CreatePage />) },
-            { path: "/ecommerce", element: <RequireAuth>{deferred(<EcommercePage />)}</RequireAuth> },
-            {
-                path: "/toolbox/image",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="imageWorkbenchEnabled">{deferred(<ImageWorkbenchPage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            {
-                path: "/toolbox/video",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="videoWorkbenchEnabled">{deferred(<VideoWorkbenchPage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
+            ...(__M_ECOMMERCE__ ? ecommerceWorkspaceRoutes() : []),
+            ...(__M_WORKBENCH__ ? workbenchWorkspaceRoutes() : []),
             {
                 path: "/tasks",
                 element: (
@@ -238,39 +323,7 @@ const routes: RouteObject[] = [
             },
             { path: "/settings", element: <RequireAuth>{deferred(<SettingsPage />)}</RequireAuth> },
             { path: "/referral", element: <RequireAuth>{deferred(<ReferralPage />)}</RequireAuth> },
-            {
-                path: "/projects",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectsPage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            {
-                path: "/projects/new",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectCreatePage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            {
-                path: "/projects/:projectId",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            {
-                path: "/projects/:projectId/e/:episodeId",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            { path: "/projects/:projectId/*", element: <Navigate to=".." relative="path" replace /> },
+            ...(__M_DRAMA__ ? dramaWorkspaceRoutes() : []),
             { path: "/canvas", element: <RequireAuth>{deferred(<CanvasPage />)}</RequireAuth> },
             {
                 path: "/canvas/:id",
@@ -295,22 +348,12 @@ const routes: RouteObject[] = [
                     { path: "request-protocols", element: <RequestProtocolsPage /> },
                     // 关闭前台模型只影响用户端模型来源；后台仍可进入，便于开启前先配置。
                     { path: "models", element: <LogicalModelsPage /> },
-                    { path: "ecommerce", element: <Navigate to="/admin/ecommerce/agent" replace /> },
-                    { path: "ecommerce/agent", element: <EcommerceAgentConfigPage /> },
-                    { path: "ecommerce/library", element: <EcommerceManagementPage /> },
-                    { path: "ecommerce/library/skills", element: <EcommerceManagementPage /> },
-                    { path: "ecommerce/library/categories", element: <EcommerceManagementPage /> },
-                    // 旧地址：知识库、Skills、品类并入「知识与技能」，小夜设置并入「电商 Agent 配置」
-                    { path: "ecommerce/skills", element: <Navigate to="/admin/ecommerce/library/skills" replace /> },
-                    { path: "ecommerce/categories", element: <Navigate to="/admin/ecommerce/library/categories" replace /> },
-                    { path: "ecommerce-knowledge", element: <Navigate to="/admin/ecommerce/library" replace /> },
-                    { path: "ecommerce-skills", element: <Navigate to="/admin/ecommerce/library/skills" replace /> },
-                    { path: "ecommerce-categories", element: <Navigate to="/admin/ecommerce/library/categories" replace /> },
+                    ...ecommerceAdminRouteList,
                     { path: "plugins", element: <AdminPluginsPage /> },
                     { path: "official-assets", element: <AdminOfficialAssetsPage /> },
                     { path: "official-asset-recommendations", element: <AdminOfficialAssetRecommendationsPage /> },
                     { path: "mcp", element: <AdminMCPPage /> },
-                    { path: "workbench-tools", element: <WorkbenchToolsPage /> },
+                    ...workbenchAdminRouteList,
                     { path: "pose-library", element: <PoseLibraryAdminPage /> },
                     { path: "skills", element: <AdminSkillsPage /> },
                     { path: "skills/:skillId/edit", element: <AdminSkillWorkbenchPage /> },
