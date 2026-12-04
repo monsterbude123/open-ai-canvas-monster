@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 
+	"yingce/backend/internal/app"
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -29,7 +30,7 @@ func RegisterFeatureAvailabilityRoutes(r *gin.RouterGroup, svc *service.Service)
 			failService(c, err)
 			return
 		}
-		ok(c, gin.H{"features": setting})
+		ok(c, gin.H{"features": setting, "widgets": app.ProjectWidgets(setting.FeatureAvailability)})
 	})
 
 	r.GET("/admin/settings/features", func(c *gin.Context) {

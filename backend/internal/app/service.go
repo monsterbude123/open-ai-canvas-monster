@@ -87,15 +87,17 @@ type Service struct {
 	tools                    *tools.Service
 	prompts                  *prompts.Service
 	auth                     *auth.Service
-	sms                      *sms.Service
-	canvas                   *canvas.Service
-	canvasRealtime           *canvas.RealtimeHub
-	workbench                *workbench.Service
-	poseLibrary              *poselibrary.Service
-	inspirationFeed          *inspirations.Service
-	piRunnerMu               sync.Mutex
-	piRunnerWg               sync.WaitGroup
-	piRunners                map[string]context.CancelFunc
+	// authProvider 是认证切面的装配点：默认委托 authDomain()，可整体替换注入。
+	authProvider    AuthProvider
+	sms             *sms.Service
+	canvas          *canvas.Service
+	canvasRealtime  *canvas.RealtimeHub
+	workbench       *workbench.Service
+	poseLibrary     *poselibrary.Service
+	inspirationFeed *inspirations.Service
+	piRunnerMu      sync.Mutex
+	piRunnerWg      sync.WaitGroup
+	piRunners       map[string]context.CancelFunc
 	// piRunnerRestarts 记录审批恢复时旧会话仍在收尾的运行，旧会话退出后再启动一次。
 	piRunnerRestarts map[string]struct{}
 	piRunnersClosed  bool
@@ -189,6 +191,8 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.auth = auth.New(service.repo, authHost{svc: service}, nil)
 	service.sms = service.newSMSDomain()
 	service.auth.SetSMSDelivery(service.sms)
+	// 认证切面：默认实现委托既有 authDomain()；替换注入时 handler 调用面零改动。
+	// authProvider 不在此处显式赋值，保持惰性——首次调用经 authProviderFor() 回退到默认实现。
 	service.canvas = canvas.New(service.repo, canvasHost{svc: service})
 	service.canvasRealtime = canvasRealtime
 	service.workbench = workbench.New(service.repo, workbenchAdminGate{svc: service}, workbenchAdminGate{svc: service})
@@ -197,6 +201,17 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.platform = platform.New(service.repo, coordinator, platformHost{svc: service})
 	return service
 }
+
+// authProviderFor 返回认证切面实现：未注入时惰性回退到默认实现（委托 authDomain()）。
+func (s *Service) authProviderFor() AuthProvider {
+	if s.authProvider != nil {
+		return s.authProvider
+	}
+	return defaultAuthProvider{s}
+}
+
+// SetAuthProvider 供测试与受控嵌入方整体替换认证实现。
+func (s *Service) SetAuthProvider(provider AuthProvider) { s.authProvider = provider }
 
 func (s *Service) taskBilling() *taskBillingCoordinator {
 	if s.taskBillingCoordinator != nil {

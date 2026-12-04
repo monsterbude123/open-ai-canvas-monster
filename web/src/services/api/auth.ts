@@ -3,6 +3,7 @@ import type { BillingOrder, CreditLedgerEntry } from "@/services/api/wallet";
 import type { GenerationTask, TaskStatus } from "@/services/api/task-center";
 import type { CanvasDrawingEngineSetting } from "@/lib/canvas/canvas-drawing-engine";
 import type { FeatureAvailability } from "@/stores/use-user-store";
+import type { PartialWidgetAvailability } from "@/lib/widget-registry";
 import { http, apiBaseURL } from "@/services/api/request";
 import type { OSSConnectionTestInput, OSSConnectionTestResult, OSSProvider, S3Preset } from "@/lib/oss-settings";
 import type { VerificationPolicy } from "./verification";
@@ -546,7 +547,7 @@ export function getSystemChannels() {
 }
 
 export function getFeatureAvailability() {
-    return http.get<{ features: FeatureAvailability }>("/features");
+    return http.get<{ features: FeatureAvailability; widgets?: PartialWidgetAvailability }>("/features");
 }
 
 export function getAdminFeatureAvailability() {

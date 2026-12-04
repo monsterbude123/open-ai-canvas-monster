@@ -146,16 +146,40 @@ func (s *Service) authDomain() *auth.Service {
 	return domain
 }
 
+// AuthProvider 是认证切面的稳定面：宿主只依赖这三个入口，
+// handler 层的 currentUser / 登录 / 注册调用面不因实现替换而变化。
+type AuthProvider interface {
+	Register(req RegisterRequest) (*AuthSessionResult, error)
+	Login(req LoginRequest) (*AuthSessionResult, error)
+	CurrentUser(cookieValue string) (*model.User, error)
+}
+
+// defaultAuthProvider 把认证切面委托给既有 authDomain()（现状行为，零语义变化）。
+// 它调用 authDomain() 而不是 s.Register/s.Login/s.CurrentUser，避免经切面回环造成无限递归。
+type defaultAuthProvider struct{ svc *Service }
+
+func (p defaultAuthProvider) Register(req RegisterRequest) (*AuthSessionResult, error) {
+	return p.svc.authDomain().Register(req)
+}
+
+func (p defaultAuthProvider) Login(req LoginRequest) (*AuthSessionResult, error) {
+	return p.svc.authDomain().Login(req)
+}
+
+func (p defaultAuthProvider) CurrentUser(cookieValue string) (*model.User, error) {
+	return p.svc.authDomain().CurrentUser(cookieValue)
+}
+
 func (s *Service) PublicAuthSettings() (*PublicAuthSettings, error) {
 	return s.authDomain().PublicAuthSettings()
 }
 
 func (s *Service) Register(req RegisterRequest) (*AuthSessionResult, error) {
-	return s.authDomain().Register(req)
+	return s.authProviderFor().Register(req)
 }
 
 func (s *Service) Login(req LoginRequest) (*AuthSessionResult, error) {
-	return s.authDomain().Login(req)
+	return s.authProviderFor().Login(req)
 }
 
 func (s *Service) LoginRateLimitSubject(account string) (string, error) {
@@ -171,7 +195,7 @@ func (s *Service) LogoutForExpectedUser(cookieValue, expectedUserID string, cont
 }
 
 func (s *Service) CurrentUser(cookieValue string) (*model.User, error) {
-	return s.authDomain().CurrentUser(cookieValue)
+	return s.authProviderFor().CurrentUser(cookieValue)
 }
 
 func (s *Service) PublicAuthUser(user *model.User) (AuthUser, error) {

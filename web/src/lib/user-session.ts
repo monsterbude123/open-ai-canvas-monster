@@ -369,6 +369,6 @@ function booleanOption(option: OptionConstraint | undefined, fallback: unknown) 
 
 export async function refreshFeatureAvailability() {
     const payload = await getFeatureAvailability();
-    useUserStore.getState().setFeatures(payload.features);
+    useUserStore.getState().setFeatures(payload.features, payload.widgets);
     return payload.features;
 }
