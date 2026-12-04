@@ -14,6 +14,9 @@ import (
 type cloudAgentPiBridge = agentruntime.Bridge
 
 type cloudAgentPiProcessRequest struct {
+	// Runtime 选择运行时实现（internal/agent/runtime 注册表的 key）。留空走默认 pi，
+	// 旧调用方不需要改；名字同时是 Node 侧 adapter 注册表的 key。
+	Runtime       string           `json:"runtime,omitempty"`
 	BridgeURL     string           `json:"bridgeURL"`
 	BridgeToken   string           `json:"bridgeToken"`
 	SessionJSONL  string           `json:"sessionJSONL,omitempty"`
@@ -34,6 +37,7 @@ type cloudAgentPiProcessRequest struct {
 
 func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, bridge cloudAgentPiBridge) error {
 	runtimeRequest := agentruntime.ProcessRequest{
+		Runtime:   request.Runtime,
 		BridgeURL: request.BridgeURL, BridgeToken: request.BridgeToken,
 		SessionJSONL: request.SessionJSONL,
 		SessionID:    request.SessionId, UserID: request.UserId, CanvasID: request.CanvasId, RunID: request.RunId,

@@ -47,8 +47,24 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	// 9. 构建模型配置
 	modelConfig := s.buildModelConfig(params.ModelID, params.RuntimeState)
 
-	// 10. 组装完整请求
+	// 10. 解析任务级执行配置：只接线 runtime，Model / Agent / Workspace 的下游消费留
+	// 后续票。缺省（RunConfig 为 nil）时 runtime 留空，由注册表走默认实现，行为与今天
+	// 一致；配置非法直接返回错误，绝不静默回退到默认 runtime。解析只经注册表完成，
+	// 这里不按 runtime 名字分支（D-16）。
+	runtimeName := ""
+	if requested := params.RuntimeState.Request.RunConfig; requested != nil {
+		resolved, err := s.ResolveRunConfig(*requested)
+		if err != nil {
+			return cloudAgentPiProcessRequest{}, err
+		}
+		runtimeName = resolved.Runtime
+	}
+
+	// 11. 组装完整请求
 	request := cloudAgentPiProcessRequest{
+		// 运行时实现标识：留空即默认 pi
+		Runtime: runtimeName,
+
 		// 会话信息：只传数据库里的快照。会话文件与工作目录由运行时在自己的
 		// 临时目录里创建，独立容器里没有服务端的数据目录。
 		SessionJSONL: params.SessionJSONL,

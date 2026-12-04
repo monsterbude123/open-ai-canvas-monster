@@ -64,6 +64,9 @@ type CloudAgentRequest struct {
 	SkillsEnabled  bool                     `json:"skillsEnabled,omitempty"`
 	MemoryMode     string                   `json:"memoryMode,omitempty"`
 	ActionContract cloudAgentActionContract `json:"actionContract,omitempty"`
+	// RunConfig 是任务级的执行配置（runtime / agent / 模型 / 工作空间）。
+	// 缺省时行为与今天完全一致——ResolveRunConfig 对零值返回零值配置。
+	RunConfig *CloudAgentRunConfig `json:"runConfig,omitempty"`
 }
 
 // CloudAgentPageContext 是页面提供给 Agent 的最小资源身份，不携带镜头正文。
@@ -404,6 +407,22 @@ func (s *Service) CloudAgentRunIfChanged(userID, id string, revision int64, opti
 	return s.CloudAgentRun(userID, id, options...)
 }
 
+// cloudAgentRuntimeForRun 解析 run 创建请求里的任务级执行配置，返回本轮 runtime 标识。
+// 请求缺省（RunConfig 为 nil）时返回空串：runtime 留空，由 internal/agent/runtime 的注册表
+// 走默认实现，请求体与今天逐字节一致（指针 + omitempty 保证缺省键不出现）。配置非法（未知
+// runtime / workspace 越界）一律返回 400，调用方必须在建 run 之前拒绝，绝不静默回退到默认
+// runtime。本轮只接线 runtime：Model / Agent / Workspace 的下游消费留后续票。
+func (s *Service) cloudAgentRuntimeForRun(req CloudAgentRequest) (string, error) {
+	if req.RunConfig == nil {
+		return "", nil
+	}
+	config, err := s.ResolveRunConfig(*req.RunConfig)
+	if err != nil {
+		return "", BadAuthRequest("任务执行配置无效：" + err.Error())
+	}
+	return config.Runtime, nil
+}
+
 // CreateCloudAgentRun validates every capability before admission. The task PK
 // is deterministic per user/key. Competing requests may race, but task creation
 // and credit reservation share a transaction: only one can commit.
@@ -412,6 +431,12 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 		return nil, err
 	}
 	if err := validateCloudAgentRequest(&req); err != nil {
+		return nil, err
+	}
+	// 任务级执行配置必须在建 run 之前通过注册表校验：未知 runtime / workspace 越界直接
+	// 拒绝，不创建 run。解析结果不写回 req（幂等指纹保持不变），执行时由组装运行时请求
+	// 的那一侧按同一注册表再解析一次（D-16：不按 runtime 名字分支）。
+	if _, err := s.cloudAgentRuntimeForRun(req); err != nil {
 		return nil, err
 	}
 	req.ActionContract = cloudAgentActionContractFor(req.Prompt, req.PageContext)
