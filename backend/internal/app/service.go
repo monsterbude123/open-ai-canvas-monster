@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"yingce/backend/internal/auth"
+	"yingce/backend/internal/billing"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
@@ -54,6 +55,7 @@ type Service struct {
 	coordinator              *platform.Coordinator
 	platform                 *platform.Service
 	taskBillingCoordinator   *taskBillingCoordinator
+	billingAspect            billing.Aspect // 计费切面的装配点（组合根决定用哪个实现）
 	taskTerminalCoordinator  *taskTerminalCoordinator
 	taskRouteExecutor        *taskRouteExecutor
 	taskWorkerCoordinator    *taskWorkerCoordinator
@@ -174,7 +176,9 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 		}
 	}
 	service := &Service{repo: repo, dataDir: dataDir, activeStorageTests: make(map[string]bool), activeCancels: make(map[string]context.CancelFunc), agentConflictStreak: make(map[string]int), agentSchedulerWake: make(chan struct{}, 1), taskDispatcherWake: make(chan struct{}, 1), piRunners: make(map[string]context.CancelFunc), coordinator: coordinator, runtimeErr: err, pluginRuntime: pluginRuntime, pluginRuntimeErr: pluginRuntimeErr, paymentRegistry: paymentRegistry, workerID: newID(), routeCatalogTTL: 30 * time.Second, routeCatalogMaxStale: 5 * time.Minute, routeHealthBlocked: make(map[string]time.Time), geminiCacheLocks: make(map[string]*geminiCacheKeyLock)}
-	service.taskBillingCoordinator = newTaskBillingCoordinator(service.repo)
+	// 计费切面：真实实现装配在组合根；按是否存在计费订单逐次选实现。
+	service.billingAspect = billing.NewCredit(service.repo, providerErrorJudge{})
+	service.taskBillingCoordinator = newTaskBillingCoordinatorWithAspect(service.repo, service.billingAspect)
 	service.taskTerminalCoordinator = newTaskTerminalCoordinator(service)
 	service.taskRouteExecutor = newTaskRouteExecutor(service)
 	service.taskWorkerCoordinator = newTaskWorkerCoordinator(service)
@@ -200,6 +204,12 @@ func (s *Service) taskBilling() *taskBillingCoordinator {
 	}
 	// 部分单元测试直接构造 Service 字面量；延迟创建保持这些测试和内部工具兼容。
 	return newTaskBillingCoordinator(s.repo)
+}
+
+// billingAspectFor 返回本次计费动作应使用的切面实现：
+// 有计费订单 → 真实实现；没有订单 → Noop（走正常业务流程）。
+func (s *Service) billingAspectFor(orderID string) billing.Aspect {
+	return s.taskBilling().aspectFor(orderID)
 }
 
 func (s *Service) StartWorker() {

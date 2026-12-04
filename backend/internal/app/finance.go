@@ -1087,23 +1087,23 @@ func requestedBillingQuantity(capability string, config map[string]any) int64 {
 }
 
 func (s *Service) MarkBillingRunning(orderID string) error {
-	return s.taskBilling().MarkBillingRunning(orderID)
+	return s.billingAspectFor(orderID).MarkBillingRunning(orderID)
 }
 
 func (s *Service) SettleBilling(orderID string, providerRequestID string) error {
-	return s.taskBilling().SettleBilling(orderID, providerRequestID)
+	return s.billingAspectFor(orderID).SettleBilling(orderID, providerRequestID)
 }
 
 func (s *Service) RefundBilling(orderID string, errorText string) error {
-	return s.taskBilling().RefundBilling(orderID, errorText)
+	return s.billingAspectFor(orderID).RefundBilling(orderID, errorText)
 }
 
 func (s *Service) MarkBillingUncertain(orderID string, errorText string) error {
-	return s.taskBilling().MarkBillingUncertain(orderID, errorText)
+	return s.billingAspectFor(orderID).MarkBillingUncertain(orderID, errorText)
 }
 
 func (s *Service) BillingFailureRequiresReview(orderID string, taskID string, err error) bool {
-	return s.taskBilling().BillingFailureRequiresReview(orderID, taskID, err)
+	return s.billingAspectFor(orderID).BillingFailureRequiresReview(orderID, taskID, err)
 }
 
 func newRedeemCode() (string, error) {
