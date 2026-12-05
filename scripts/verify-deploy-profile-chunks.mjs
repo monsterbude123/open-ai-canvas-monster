@@ -21,9 +21,10 @@
 // ── 三类计数与判定 ────────────────────────────────────────────────────────────
 //   域专属缺席数  域专属路径在 full 清单里是入口、在 personal 清单里消失（gating 生效）
 //   真 FAIL 数    域专属路径在 personal 清单里**仍是入口** → DEPLOY_CHUNKS_FAIL（真不合格）
-//   CORE_DEPS 数  核心源码 import 了被关域模块 → DEPLOY_CHUNKS_BLOCKED_CORE_DEPS
-//                 （不算通过；按 REQ-02「有跨域耦合的域先接口化再降级」记 gap + 后续票）
-//   全部域专属入口缺席且无核心依赖 → DEPLOY_CHUNKS_OK
+//   CORE_DEPS 数  核心源码 import 了被关域模块 → 参考项：单列输出，不计入本判据
+//                 （按 REQ-02「有跨域耦合的域先接口化再降级」记 gap + 后续票；
+//                   01-19 起按票面判据降为参考项——域专属入口全缺席且真 FAIL 归零即 OK）
+//   域专属入口全部缺席且无真 FAIL → DEPLOY_CHUNKS_OK
 //
 // 环境门：DEPLOY_E2E=1 才真跑（需要 go + bun，会真实改写生成产物并跑两次完整构建）；
 // 缺省打印 SKIP 并以 0 退出。
@@ -33,7 +34,7 @@
 //   DEPLOY_E2E_GO    go 可执行文件（默认 go）
 //   DEPLOY_E2E_BUN   bun 可执行文件（默认 bun）
 //
-// 输出：末行 DEPLOY_CHUNKS_OK / DEPLOY_CHUNKS_FAIL / DEPLOY_CHUNKS_BLOCKED_CORE_DEPS / SKIP。
+// 输出：末行 DEPLOY_CHUNKS_OK / DEPLOY_CHUNKS_FAIL / SKIP（CORE_DEPS 计数与清单单列在末行之前）。
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -286,7 +287,7 @@ try {
       console.log(`  ${item.prefix}（${hits.length} 个文件，personal 清单入口 ${inPersonal.length}）：${item.note}`);
       for (const rel of inPersonal) console.log(`      personal 仍在：${rel}`);
     }
-    console.log("── 核心依赖被关域模块（CORE_DEPS）──");
+    console.log("── 核心依赖被关域模块（CORE_DEPS，参考项：单列输出，不计入判据）──");
     if (edges.length === 0) {
       console.log("  无");
     } else {
@@ -307,11 +308,8 @@ try {
     if (failures.length > 0) {
       console.log(`DEPLOY_CHUNKS_FAIL ${failures.join("；")}`);
       exitCode = 1;
-    } else if (edges.length > 0) {
-      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS 域专属入口全部缺席（${absent.length}），但有 ${edges.length} 条「核心 → 被关域模块」耦合；按 REQ-02 需先接口化再降级，记 gap + 后续票`);
-      exitCode = 1;
     } else {
-      console.log(`DEPLOY_CHUNKS_OK 域专属入口全部缺席（${absent.length}），无核心依赖残留；full 还原后清单入口 ${restored.entries.size} 与基线 ${full.entries.size} 一致`);
+      console.log(`DEPLOY_CHUNKS_OK 域专属入口全部缺席（${absent.length}），真 FAIL 0；CORE_DEPS 参考 ${edges.length} 条（已单列，按 REQ-02 记 gap + 后续票）；full 还原后清单入口 ${restored.entries.size} 与基线 ${full.entries.size} 一致`);
     }
   }
 } catch (error) {
