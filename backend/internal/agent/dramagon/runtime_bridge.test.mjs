@@ -315,8 +315,10 @@ test("桥齐备：走桥回调环（/model + /tool），不直连 LLM", async ()
     assert.equal(events.filter((event) => event.event === "settled").length, 1);
     assert.deepEqual(exits, []);
     // 治理层事件走桥平铺信封；协议层语义只写 stdout。
+    // 会话快照是治理层持久化事件（每步结束与收尾前各一条），只走桥回调。
     const posted = bridge.calls.filter((call) => call.url === "/event").map((call) => call.body.type);
-    assert.deepEqual(posted, ["tool_call", "tool_result"]);
+    assert.deepEqual(posted.filter((type) => type !== "session_snapshot"), ["tool_call", "tool_result"]);
+    assert.ok(posted.includes("session_snapshot"), "会话快照必须投给桥回调面");
     // 模型文本治理事件在桥模式不发布：Go 侧模型步是唯一来源，运行时再发一遍
     // 前端会按不同 messageId 渲染出两个一模一样的助手气泡。
     for (const kind of ["message_start", "message_delta", "message_end"]) {
