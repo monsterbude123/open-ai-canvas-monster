@@ -39,21 +39,24 @@ type ProcessRequest struct {
 	BridgeToken string `json:"bridgeToken"`
 	// Runtime 选择 runtime 实现（runtimeRegistry 的 key）。留空走默认 pi，
 	// 旧调用方不需要改；名字同时是 Node 侧 adapter 注册表的 key。
-	Runtime       string           `json:"runtime,omitempty"`
-	SessionJSONL  string           `json:"sessionJSONL,omitempty"`
-	SessionID     string           `json:"sessionId,omitempty"`
-	UserID        string           `json:"userId,omitempty"`
-	CanvasID      string           `json:"canvasId,omitempty"`
-	RunID         string           `json:"runId,omitempty"`
-	Prompt        string           `json:"prompt"`
-	SystemPrompt  string           `json:"systemPrompt"`
-	EnabledSkills []map[string]any `json:"enabledSkills,omitempty"`
-	Profile       map[string]any   `json:"profile,omitempty"`
-	Features      map[string]any   `json:"features,omitempty"`
-	Tools         []map[string]any `json:"tools"`
-	Compaction    map[string]any   `json:"compaction,omitempty"`
-	Permissions   map[string]any   `json:"permissions,omitempty"`
-	Model         map[string]any   `json:"model"`
+	Runtime      string `json:"runtime,omitempty"`
+	SessionJSONL string `json:"sessionJSONL,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
+	UserID       string `json:"userId,omitempty"`
+	CanvasID     string `json:"canvasId,omitempty"`
+	RunID        string `json:"runId,omitempty"`
+	Prompt       string `json:"prompt"`
+	SystemPrompt string `json:"systemPrompt"`
+	// 以下七个字段是 Node 侧的原生 JSON 载荷：Go 侧从不解析其内容（只原样转发给
+	// runtime），故用 json.RawMessage 承载——既满足「协议边界不用 untyped map」
+	// （架构门禁），又保留 Node 侧收到的 JSON 逐字节不变。改类型不需要 Node 侧配合。
+	EnabledSkills []json.RawMessage `json:"enabledSkills,omitempty"`
+	Profile       json.RawMessage   `json:"profile,omitempty"`
+	Features      json.RawMessage   `json:"features,omitempty"`
+	Tools         []json.RawMessage `json:"tools"`
+	Compaction    json.RawMessage   `json:"compaction,omitempty"`
+	Permissions   json.RawMessage   `json:"permissions,omitempty"`
+	Model         json.RawMessage   `json:"model"`
 }
 
 // BridgeServer is the per-run callback endpoint. The Node runtime calls it for

@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 
 	agenttool "yingce/backend/internal/agent/tool"
@@ -25,6 +26,20 @@ type EnhancedPiRequestParams struct {
 }
 
 // buildEnhancedPiRequest 构建增强的 Pi 请求（核心方法）
+// marshalRawItems 逐项 marshal 成 []json.RawMessage：数组字段的每个元素各自成一段
+// 原生 JSON，整体 marshal 会得到一个 []byte（与 []json.RawMessage 不兼容）。
+func marshalRawItems(items []map[string]any) ([]json.RawMessage, error) {
+	out := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, encoded)
+	}
+	return out, nil
+}
+
 func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiRequestParams) (cloudAgentPiProcessRequest, error) {
 	if err := s.RequireSkillAccess(params.UserID); err != nil {
 		return cloudAgentPiProcessRequest{}, err
@@ -61,6 +76,38 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	}
 
 	// 11. 组装完整请求
+	// 七个 Node 原生载荷字段用 json.RawMessage 承载（Go 侧从不解析其内容，只原样转发）：
+	// 既满足「协议边界不用 untyped map」的架构门禁，又让 Node 侧收到的 JSON 逐字节不变。
+	// 值都是本包构造的 map/slice，marshal 失败只可能是内部构造错误，按错误返回不静默吞掉。
+	enabledSkillsJSON, err := marshalRawItems(enabledSkills)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	profileJSON, err := json.Marshal(profile)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	featuresJSON, err := json.Marshal(features)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	toolsJSON, err := marshalRawItems(tools)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	compactionJSON, err := json.Marshal(compaction)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	permissionsJSON, err := json.Marshal(permissions)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+	modelConfigJSON, err := json.Marshal(modelConfig)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+
 	request := cloudAgentPiProcessRequest{
 		// 运行时实现标识：留空即默认 pi
 		Runtime: runtimeName,
@@ -70,25 +117,25 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 		SessionJSONL: params.SessionJSONL,
 
 		// 标识信息
-		SessionId: params.RunID,
-		UserId:    params.UserID,
-		CanvasId:  params.CanvasID,
-		RunId:     params.RunID,
+		SessionID: params.RunID,
+		UserID:    params.UserID,
+		CanvasID:  params.CanvasID,
+		RunID:     params.RunID,
 
 		// 对话内容
 		Prompt:       params.Prompt,
 		SystemPrompt: params.SystemPrompt,
 
 		// 核心增强：完整的上下文传递
-		EnabledSkills: enabledSkills,
-		Profile:       profile,
-		Features:      features,
+		EnabledSkills: enabledSkillsJSON,
+		Profile:       profileJSON,
+		Features:      featuresJSON,
 
 		// 配置
-		Tools:       tools,
-		Compaction:  compaction,
-		Permissions: permissions,
-		Model:       modelConfig,
+		Tools:       toolsJSON,
+		Compaction:  compactionJSON,
+		Permissions: permissionsJSON,
+		Model:       modelConfigJSON,
 	}
 
 	slog.Debug("agent request built", "canvas", params.CanvasID)

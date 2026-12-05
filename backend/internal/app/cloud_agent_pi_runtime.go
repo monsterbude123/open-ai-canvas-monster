@@ -13,39 +13,15 @@ import (
 // process lifecycle and loopback bridge live in internal/agent/runtime.
 type cloudAgentPiBridge = agentruntime.Bridge
 
-type cloudAgentPiProcessRequest struct {
-	// Runtime 选择运行时实现（internal/agent/runtime 注册表的 key）。留空走默认 pi，
-	// 旧调用方不需要改；名字同时是 Node 侧 adapter 注册表的 key。
-	Runtime       string           `json:"runtime,omitempty"`
-	BridgeURL     string           `json:"bridgeURL"`
-	BridgeToken   string           `json:"bridgeToken"`
-	SessionJSONL  string           `json:"sessionJSONL,omitempty"`
-	SessionId     string           `json:"sessionId,omitempty"`
-	UserId        string           `json:"userId,omitempty"`
-	CanvasId      string           `json:"canvasId,omitempty"`
-	RunId         string           `json:"runId,omitempty"`
-	Prompt        string           `json:"prompt"`
-	SystemPrompt  string           `json:"systemPrompt"`
-	EnabledSkills []map[string]any `json:"enabledSkills,omitempty"`
-	Profile       map[string]any   `json:"profile,omitempty"`
-	Features      map[string]any   `json:"features,omitempty"`
-	Tools         []map[string]any `json:"tools"`
-	Compaction    map[string]any   `json:"compaction,omitempty"`
-	Permissions   map[string]any   `json:"permissions,omitempty"`
-	Model         map[string]any   `json:"model"`
-}
+// cloudAgentPiProcessRequest 与 agentruntime.ProcessRequest 是同一份契约：
+// 历史上这里重复声明了一份字段一一对应的结构体（仅 SessionId/UserId/CanvasId/RunId
+// 与 Go 惯用的 SessionID/UserID/CanvasID/RunID 命名不同），既制造漂移风险，也让
+// 两处都要维护 json tag。改为别名后只有 runtime 一处定义。
+type cloudAgentPiProcessRequest = agentruntime.ProcessRequest
 
 func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, bridge cloudAgentPiBridge) error {
-	runtimeRequest := agentruntime.ProcessRequest{
-		Runtime:   request.Runtime,
-		BridgeURL: request.BridgeURL, BridgeToken: request.BridgeToken,
-		SessionJSONL: request.SessionJSONL,
-		SessionID:    request.SessionId, UserID: request.UserId, CanvasID: request.CanvasId, RunID: request.RunId,
-		Prompt: request.Prompt, SystemPrompt: request.SystemPrompt,
-		EnabledSkills: request.EnabledSkills, Profile: request.Profile,
-		Features: request.Features, Tools: request.Tools,
-		Compaction: request.Compaction, Permissions: request.Permissions, Model: request.Model,
-	}
+	// request 已是 agentruntime.ProcessRequest（别名），无需逐字段搬运。
+	runtimeRequest := request
 	if endpoint := strings.TrimSpace(os.Getenv("YINGCE_AGENT_URL")); endpoint != "" {
 		return yingceagent.Run(ctx, endpoint, os.Getenv("YINGCE_AGENT_TOKEN"), os.Getenv("YINGCE_AGENT_BRIDGE_HOST"), runtimeRequest, agentruntime.Bridge(bridge))
 	}

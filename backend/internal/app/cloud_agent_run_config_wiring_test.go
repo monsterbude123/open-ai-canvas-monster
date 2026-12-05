@@ -271,7 +271,7 @@ func runWiringAgentRuntime(runtimeName string) error {
 	noop := func(context.Context, map[string]json.RawMessage) (any, error) { return nil, nil }
 	request := cloudAgentPiProcessRequest{
 		Runtime: runtimeName, Prompt: "p", SystemPrompt: "s",
-		Model: map[string]any{"id": "text-test"}, Tools: []map[string]any{},
+		Model: json.RawMessage(`{"id":"text-test"}`), Tools: []json.RawMessage{},
 	}
 	return runCloudAgentPi(context.Background(), request, cloudAgentPiBridge{Model: noop, Tool: noop, Event: noop})
 }
