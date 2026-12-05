@@ -23,13 +23,16 @@ import { workspacePagePath, workspaceTeamId } from "@/lib/workspace-routes";
 declare const __M_DRAMA__: boolean;
 declare const __M_ECOMMERCE__: boolean;
 declare const __M_WORKBENCH__: boolean;
+declare const __M_TEAMS__: boolean;
+declare const __M_TRAFFIC__: boolean;
+declare const __M_ARK__: boolean;
 
 const AdminPage = preloadableLazy(() => import("@/pages/admin"));
 // 关域时整段是死代码（define 注入字面量），其中的 import() 不会登记成 chunk。
 // 调用点留在原来的声明位置：后台域页面的动态入口仍按原顺序登记，减少对拆包分组的扰动。
 const ecommerceAdminRouteList = __M_ECOMMERCE__ ? ecommerceAdminRoutes() : [];
 const AnalyticsPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.AnalyticsPage })));
-const TrafficPage = lazyAdminPage(() => import("@/pages/admin/traffic/traffic-page"));
+const trafficAdminRouteList = __M_TRAFFIC__ ? trafficAdminRoutes() : [];
 const AnnouncementsPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.AnnouncementsPage })));
 const BannerAnnouncementsPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.BannerAnnouncementsPage })));
 const StorageResourcesPage = lazyAdminPage(() => import("@/pages/admin/admin-route-pages").then((module) => ({ default: module.StorageResourcesPage })));
@@ -57,7 +60,7 @@ const RuntimePolicySettingsPage = lazyAdminPage(() => import("@/pages/admin/sett
 const AppearanceSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/appearance-settings-page"));
 const DrawingEngineSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/drawing-engine-settings-page"));
 const StorageSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/storage-settings-page"));
-const ArkPrivateAssetsSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/ark-private-assets-settings-page"));
+const arkAdminRouteList = __M_ARK__ ? arkAdminRoutes() : [];
 const ResponseInterceptionSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/response-interception-settings-page"));
 const ThirdPartySettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/libtv-settings-page"));
 const workbenchAdminRouteList = __M_WORKBENCH__ ? workbenchAdminRoutes() : [];
@@ -74,7 +77,7 @@ const ForgotPasswordPage = preloadableLazy(() => import("@/pages/auth/forgot-pas
 const CanvasPage = workspaceRoutePages.canvas;
 const CanvasProjectPage = workspaceRoutePages.canvasProject;
 const SharedCanvasPage = preloadableLazy(() => import("@/pages/canvas/shared"));
-const ArkPortraitResultPage = preloadableLazy(() => import("@/pages/ark-portrait-result"));
+const arkPublicRouteList = __M_ARK__ ? arkPublicRoutes() : [];
 const CreatePage = workspaceRoutePages.create;
 const NotFound = preloadableLazy(() => import("@/pages/not-found"));
 const SkillsPage = workspaceRoutePages.skills;
@@ -86,10 +89,7 @@ const SettingsPage = workspaceRoutePages.settings;
 const ReferralPage = workspaceRoutePages.referral;
 const AdminReferralPage = lazyAdminPage(() => import("@/pages/admin/referral/referral-admin-page"));
 const UserLayout = preloadableLazy(() => import("@/layouts/user-layout"));
-const TeamsPage = preloadableLazy(() => import("@/pages/teams"));
-const TeamWorkspacePage = preloadableLazy<object>(() => import("@/pages/teams").then((module) => ({ default: module.TeamWorkspacePage })));
-const TeamMembersPage = preloadableLazy<object>(() => import("@/pages/teams/members").then((module) => ({ default: module.TeamMembersPane })));
-const TeamWalletPage = preloadableLazy<object>(() => import("@/pages/teams/wallet").then((module) => ({ default: module.TeamWalletPane })));
+const teamsRouteList = __M_TEAMS__ ? teamsWorkspaceRoutes() : [];
 
 function deferred(element: ReactNode, fallback: ReactNode = <WorkspaceRouteLoader />) {
     return <Suspense fallback={fallback}>{element}</Suspense>;
@@ -147,7 +147,8 @@ function devRoutes() {
  * define 把常量替换成字面量后调用点不可达，摇树会连同其中的动态 import 一起删除，对应 chunk 不进 dist。
  * 与 devRoutes 同理：lazy 提到模块顶层常量就会被静态分析成真实 chunk。
  * 路由项整体省略（不置 null）：被关域的路由必须从路由表里消失。
- * 页面组件来自 workspaceRoutePages 的条件展开，这里只有模块开启时才调用，非空断言成立。
+ * 页面组件有两种来源：workspaceRoutePages 的条件展开（只有模块开启时才调用，非空断言成立），
+ * 或本文件函数体内的 preloadableLazy / lazyAdminPage（import 站点就在被关分支里）。
  */
 function ecommerceWorkspaceRoutes(): RouteObject[] {
     const EcommercePage = workspaceRoutePages.ecommerce!;
@@ -241,6 +242,57 @@ function dramaWorkspaceRoutes(): RouteObject[] {
     ];
 }
 
+function teamsWorkspaceRoutes(): RouteObject[] {
+    const TeamsPage = preloadableLazy(() => import("@/pages/teams"));
+    const TeamWorkspacePage = preloadableLazy<object>(() => import("@/pages/teams").then((module) => ({ default: module.TeamWorkspacePage })));
+    const TeamMembersPage = preloadableLazy<object>(() => import("@/pages/teams/members").then((module) => ({ default: module.TeamMembersPane })));
+    const TeamWalletPage = preloadableLazy<object>(() => import("@/pages/teams/wallet").then((module) => ({ default: module.TeamWalletPane })));
+    return [
+        {
+            path: "/teams",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="teamsEnabled">{deferred(<TeamsPage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+        },
+        {
+            path: "/teams/:teamId",
+            element: (
+                <RequireAuth>
+                    <RequireFeature feature="teamsEnabled">{deferred(<TeamWorkspacePage />)}</RequireFeature>
+                </RequireAuth>
+            ),
+            children: [
+                { index: true, element: <Navigate to="canvas" replace /> },
+                { path: "canvas", element: deferred(<CanvasPage />) },
+                { path: "canvas/:id", element: deferred(<CanvasProjectPage />, <CanvasRefreshShell />) },
+                { path: "assets", element: deferred(<AssetsPage />) },
+                { path: "create", element: <RequireFeature feature="creditsEnabled">{deferred(<CreatePage />)}</RequireFeature> },
+                { path: "members", element: deferred(<TeamMembersPage />) },
+                { path: "wallet", element: <RequireFeature feature="creditsEnabled">{deferred(<TeamWalletPage />)}</RequireFeature> },
+                { path: "*", element: deferred(<NotFound />) },
+            ],
+        },
+    ];
+}
+
+function trafficAdminRoutes(): RouteObject[] {
+    const TrafficPage = lazyAdminPage(() => import("@/pages/admin/traffic/traffic-page"));
+    return [{ path: "traffic", element: <TrafficPage /> }];
+}
+
+function arkPublicRoutes(): RouteObject[] {
+    const ArkPortraitResultPage = preloadableLazy(() => import("@/pages/ark-portrait-result"));
+    // H5 真人认证回跳页：多在未登录的手机上打开，不进入工作区登录守卫。
+    return [{ path: "/ark-portrait/result", element: fullScreenDeferred(<ArkPortraitResultPage />), errorElement: <RouteErrorPage /> }];
+}
+
+function arkAdminRoutes(): RouteObject[] {
+    const ArkPrivateAssetsSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/ark-private-assets-settings-page"));
+    return [{ path: "settings/ark-private-assets", element: <ArkPrivateAssetsSettingsPage /> }];
+}
+
 const routes: RouteObject[] = [
     {
         element: <AuthScene />,
@@ -252,8 +304,7 @@ const routes: RouteObject[] = [
         ],
     },
     { path: "/share/canvas/:token", element: fullScreenDeferred(<SharedCanvasPage />), errorElement: <RouteErrorPage /> },
-    // H5 真人认证回跳页：多在未登录的手机上打开，不进入工作区登录守卫。
-    { path: "/ark-portrait/result", element: fullScreenDeferred(<ArkPortraitResultPage />), errorElement: <RouteErrorPage /> },
+    ...arkPublicRouteList,
     ...(import.meta.env.DEV ? devRoutes() : []),
     {
         element: <AuthenticatedWorkspaceLayout />,
@@ -272,32 +323,7 @@ const routes: RouteObject[] = [
                 ),
             },
             { path: "/assets", element: <RequireAuth>{deferred(<AssetsPage />)}</RequireAuth> },
-            {
-                path: "/teams",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="teamsEnabled">{deferred(<TeamsPage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-            },
-            {
-                path: "/teams/:teamId",
-                element: (
-                    <RequireAuth>
-                        <RequireFeature feature="teamsEnabled">{deferred(<TeamWorkspacePage />)}</RequireFeature>
-                    </RequireAuth>
-                ),
-                children: [
-                    { index: true, element: <Navigate to="canvas" replace /> },
-                    { path: "canvas", element: deferred(<CanvasPage />) },
-                    { path: "canvas/:id", element: deferred(<CanvasProjectPage />, <CanvasRefreshShell />) },
-                    { path: "assets", element: deferred(<AssetsPage />) },
-                    { path: "create", element: <RequireFeature feature="creditsEnabled">{deferred(<CreatePage />)}</RequireFeature> },
-                    { path: "members", element: deferred(<TeamMembersPage />) },
-                    { path: "wallet", element: <RequireFeature feature="creditsEnabled">{deferred(<TeamWalletPage />)}</RequireFeature> },
-                    { path: "*", element: deferred(<NotFound />) },
-                ],
-            },
+            ...teamsRouteList,
             { path: "/skills", element: <RequireAuth>{deferred(<SkillsPage />)}</RequireAuth> },
             { path: "/skills/:skillId/edit", element: <RequireSkillAdmin>{deferred(<SkillWorkbenchPage />)}</RequireSkillAdmin> },
             {
@@ -337,7 +363,7 @@ const routes: RouteObject[] = [
                 element: <RequireAuth>{deferred(<AdminPage />)}</RequireAuth>,
                 children: [
                     { index: true, element: <AnalyticsPage /> },
-                    { path: "traffic", element: <TrafficPage /> },
+                    ...trafficAdminRouteList,
                     { path: "users", element: <UsersPage /> },
                     { path: "user-groups", element: <UserGroupsPage /> },
                     { path: "login-logs", element: <LoginLogsPage /> },
@@ -376,7 +402,7 @@ const routes: RouteObject[] = [
                     { path: "settings/access", element: <AccessSettingsPage /> },
                     { path: "settings/email", element: <EmailSettingsPage /> },
                     { path: "settings/storage", element: <StorageSettingsPage /> },
-                    { path: "settings/ark-private-assets", element: <ArkPrivateAssetsSettingsPage /> },
+                    ...arkAdminRouteList,
                     { path: "settings/response-interception", element: <ResponseInterceptionSettingsPage /> },
                     { path: "settings/third-party", element: <ThirdPartySettingsPage /> },
                     { path: "settings/system-update", element: <SystemUpdatePage /> },
