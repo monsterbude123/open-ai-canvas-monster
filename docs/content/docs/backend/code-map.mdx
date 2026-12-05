@@ -392,7 +392,7 @@ HTTP 请求 -> handler -> service（稳定导入面 / 别名）-> app（组合�
 - `web/src/services/inspiration-catalog.ts`：按需读取同源内容包，并与后端上新按条目 ID 合并。
 - `web/src/stores/use-inspiration-store.ts`：自建／覆盖／隐藏／收藏的本地持久化与导入导出。
 - `web/scripts/import-inspirations.mjs` 在工作目录生成数据，`web/scripts/inspiration-content.mjs` 按 `web/inspiration-content.lock.json` 打包、校验和解包。Vite 和 Web 镜像使用同一份内容。[图库发布与回退](../overview/inspiration-content)
-- 灵感上新：`backend/internal/inspirations/`（`sources.go` 上游解析，与导入脚本同一套 ID 规则；`sync.go` 定时与手动同步；`feed.go` 公开接口与后台状态）、`app/inspiration_feed_bridge.go`、`handler/inspiration_feed.go`、`repository/inspiration_feed.go`；前端 `services/api/inspiration-feed.ts`、`services/inspiration-catalog.ts`（合并去重）、`pages/admin/components/inspiration-feed-row.tsx`（功能开放页的开关与立即同步）。
+- 灵感上新：上游解析、定时同步与公开接口已移出编译树（可整域摘除的叶子域），前端 `services/api/inspiration-feed.ts`、`services/api/inspiration-catalog.ts`（合并去重）、`pages/admin/components/inspiration-feed-row.tsx`（功能开放页的开关与立即同步）按部署档位与功能开关控制显隐。
 
 ## 画布外观
 
@@ -402,3 +402,26 @@ HTTP 请求 -> handler -> service（稳定导入面 / 别名）-> app（组合�
 ### 参考素材发送方式
 
 `backend/internal/app/media_transport.go` 管理渠道策略的事务保存、配置继承和请求兼容校验；`provider_media_hydration.go` 按图片、视频、音频分别准备归属校验后的签名 URL 或 Base64。`web/src/pages/admin/components/media-transport-fields.tsx` 提供渠道默认及模型覆盖的共同设置控件。
+
+## 可插拔切面与部署档位
+
+- 计费切面：`backend/internal/billing/`（`billing.go` 切面接口与装配点、`noop.go` 无计费场景的空实现、`credit.go` 真实计费）；宿主装配点在 `app/service.go`，按是否存在计费订单逐次选实现。
+- 反向钩子：`backend/internal/hooks/domain_hooks.go` 定义核心到域的五个钩子接口与注册表（未注册即关闭态）；宿主适配器在 `app/domain_hook_adapters.go`，装配在 `app/service.go`。
+- 认证宿主：`app/auth_bridge.go` 的认证接口与默认实现（委托既有认证域），替换注入点 `app/service.go`。
+- 挂件显隐：`app/widget_registry.go` 从功能开关派生四个挂件的可见性，`handler/feature_availability.go` 在功能接口响应里带挂件投影；前端 `web/src/lib/widget-registry.ts` 与 `stores/use-user-store.ts` 读同一份投影。
+- 部署档位：`deploy/profiles/` 声明两个档位的模块开关，`backend/cmd/deploy-profile/` 生成编译期常量表 `app/modules_generated.go` 与前端 `web/src/lib/deploy-modules.generated.ts`；后端装配点读常量表（`handler/api.go` 按域分组注册、`app/service.go` 的 Worker 启动、`cmd/server/main.go` 的播种），前端 `web/src/lib/workspace-route-modules.ts` 与 `web/src/router.tsx` 按常量条件展开导入站点。
+- 架构门禁：`backend/internal/agent/architecture/`（`ast.go` 判据、`baseline.json` 域登记与豁免基线、`baseline_test.go` 断言）。
+- 叶子域移出记录：`backend/internal/_detached/README.md` 记录来源路径与回滚方式。
+
+## Dramagon Agent 运行时
+
+- 契约层：`backend/internal/agent/contract/`（`events.go` 事件种类与事件结构、`contract.go` 工具描述 / 会话句柄 / 代数栅栏 / 适配器接口）。
+- 适配层：`backend/internal/agent/dramagon/adapters/`（`registry.mjs` 带能力声明校验的注册表、`dsh.mjs` DSH 适配器与事件翻译表）；骨架 `backend/internal/agent/dramagon/runtime.mjs` 按适配器名解析并回灌事件。
+- 工具传输：`backend/internal/agent/dramagon/mcp-server.mjs`（标准输入输出协议，纯传输）；Go 侧白名单与执行桥在 `app/cloud_agent_tools_mcp.go`，执行仍走既有工具执行面。
+- DSH 部署档位：`deploy/dsh/profile-yingce/`（包声明与补丁配置，密钥与渠道经环境变量注入）。
+- 进程治理：`backend/internal/agent/dramagon/` 的 `process_identity*.go`（跨平台进程身份）、`supervisor.go` 与 `termination.go`（监督者与终止阶梯）、`output_sink.go`（有界输出与截断标记）。
+- 容器执行：`container_driver.go`（驱动接口、能力标志、封闭错误码）与 `container_docker.go`（命令行映射）。
+- 团队编排：`mailbox.go`（消息总线）与 `team.go`（角色与共享任务板）。
+- 策略层：`backend/internal/agent/dramagon/policy/policy.go`（上下文装配 / 验收 / 恢复三接口）。
+- 任务级运行配置：`backend/internal/agent/dramagon/task_config.go`（配置结构与校验）、`app/cloud_agent_run_config.go`（解析入口）、`app/cloud_agent_pi_request.go`（写入运行时请求）；前端 `web/src/services/api/agent.ts` 与 `web/src/components/canvas/canvas-cloud-agent-panel.tsx`。
+- 模型流量鉴权：`app/apikey_auth.go`（API Key 签发与校验）、`handler/auth.go` 的系统渠道代理凭据解析。
