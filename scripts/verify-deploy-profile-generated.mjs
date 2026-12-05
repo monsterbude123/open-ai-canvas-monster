@@ -40,7 +40,7 @@ function parseArgs(argv) {
             if (!next) fail("--expect 需要参数");
             result.expect = next;
         } else if (arg === "-h" || arg === "--help") {
-            console.log(readFileSync(import.meta.url).split("*/")[0]);
+            console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0]);
             process.exit(0);
         } else {
             fail(`未知参数：${arg}`);
