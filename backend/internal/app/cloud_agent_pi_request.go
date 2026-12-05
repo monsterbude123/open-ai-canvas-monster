@@ -41,7 +41,7 @@ func marshalRawItems(items []map[string]any) ([]json.RawMessage, error) {
 	return out, nil
 }
 
-func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiRequestParams) (cloudAgentPiProcessRequest, error) {
+func (s *Service) buildEnhancedPiRequest(ctx context.Context, params EnhancedPiRequestParams) (cloudAgentPiProcessRequest, error) {
 	if err := s.RequireSkillAccess(params.UserID); err != nil {
 		return cloudAgentPiProcessRequest{}, err
 	}
@@ -80,10 +80,7 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 		runtimeName, agentName, modelOverride, workspaceName = resolved.Runtime, resolved.Agent, resolved.Model, resolved.Workspace
 	}
 
-	// 10. 构建模型配置（任务级 Model 覆盖在这里生效）
-	modelConfig := s.buildModelConfig(params.ModelID, params.RuntimeState, modelOverride)
-
-	// 11. 组装完整请求
+	// 10. 组装完整请求
 	// 七个 Node 原生载荷字段用 json.RawMessage 承载（Go 侧从不解析其内容，只原样转发）：
 	// 既满足「协议边界不用 untyped map」的架构门禁，又让 Node 侧收到的 JSON 逐字节不变。
 	// 值都是本包构造的 map/slice，marshal 失败只可能是内部构造错误，按错误返回不静默吞掉。
@@ -99,6 +96,17 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	if err != nil {
 		return cloudAgentPiProcessRequest{}, err
 	}
+
+	// 11. 装配上下文（policy 层 ContextAssembler）：任务级 Model 覆盖在装配器里生效，
+	// 装配失败直接报错，不把缺技能 / 缺工具 / 缺模型的空上下文发给 runtime。
+	assembled, err := s.cloudAgentAssemblePiContext(ctx, params, modelOverride, profileJSON, featuresJSON, tools)
+	if err != nil {
+		return cloudAgentPiProcessRequest{}, err
+	}
+
+	// 12. 构建模型配置（模型标识来自装配结果，覆盖已由装配器应用）
+	modelConfig := s.buildModelConfig(assembled.Model, params.RuntimeState, "")
+
 	toolsJSON, err := marshalRawItems(tools)
 	if err != nil {
 		return cloudAgentPiProcessRequest{}, err
@@ -133,9 +141,9 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 		CanvasID:  params.CanvasID,
 		RunID:     params.RunID,
 
-		// 对话内容
-		Prompt:       params.Prompt,
-		SystemPrompt: params.SystemPrompt,
+		// 对话内容（来自 policy 层装配结果）
+		Prompt:       assembled.Prompt,
+		SystemPrompt: assembled.SystemPrompt,
 
 		// 核心增强：完整的上下文传递
 		EnabledSkills: enabledSkillsJSON,

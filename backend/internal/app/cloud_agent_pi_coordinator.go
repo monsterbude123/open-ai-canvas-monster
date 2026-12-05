@@ -203,6 +203,19 @@ func (s *Service) failPiRunner(runID, userID string, cause error) {
 			if decodeErr == nil {
 				state.LastError = cause.Error()
 				cloudAgentDropInterjections(runID, "本轮已结束："+truncateRunes(cause.Error(), 120), &state)
+				// 失败终态同样过 policy：验收写 verdict 事件，恢复规划写 recovery_plan 事件。
+				// 两者都只判断不执行；判定不可用时只记日志，绝不能因此丢掉失败检查点。
+				// 这两条写在 run_failed 之前：run_failed 必须仍是最后一条可操作的终态事件。
+				if verdict, verdictErr := s.cloudAgentAcceptRun(context.Background(), runID, "", &state, false, cause.Error()); verdictErr == nil {
+					state.event(runID, "verdict", cloudAgentVerdictPayload(verdict))
+				} else {
+					log.Printf("[Agent] acceptance unavailable run=%s: %v", runID, verdictErr)
+				}
+				if plan, planErr := s.cloudAgentPlanRecovery(context.Background(), userID, runID, cause, 1, cloudAgentStepBudgetExhausted(&state)); planErr == nil {
+					state.event(runID, "recovery_plan", cloudAgentRecoveryPayload(plan))
+				} else {
+					log.Printf("[Agent] recovery plan unavailable run=%s: %v", runID, planErr)
+				}
 				payload := map[string]any{"text": cause.Error()}
 				if agentModelErrorReason(cause) == agentModelFailureSubmission {
 					payload["reason"], payload["taskId"] = string(agentModelFailureSubmission), state.ActiveTaskID
@@ -526,6 +539,12 @@ func (s *Service) completeCloudAgentPiRun(userID, runID string) error {
 			return fmt.Errorf("no assistant response, refusing to mark as completed")
 		}
 
+		// 收尾验收需要会话句柄：读得到就带上快照摘要，读不到按新会话处理（零值句柄）。
+		sessionJSONL := ""
+		if saved, sessionErr := s.repo.CloudAgentPiSession(userID, runID); sessionErr == nil && saved != nil {
+			sessionJSONL = saved.SessionJSONL
+		}
+
 		// 原子更新状态与成功记忆候选。
 		resumed := false
 		err = s.repo.MutateCloudAgent(userID, runID, run.Revision, func(current *model.CloudAgentExecution, txRepo *repository.Repository) error {
@@ -568,6 +587,21 @@ func (s *Service) completeCloudAgentPiRun(userID, runID string) error {
 				current.Status = "failed"
 				current.FailureMessage = "用户要求的实际操作尚未完成，Agent 未获得真实成功回执"
 				state.event(runID, "run_failed", map[string]any{"text": current.FailureMessage, "reason": "required_action_not_completed"})
+				return cloudAgentSave(current, &state)
+			}
+
+			// 收尾必经 policy 验收：verdict 以事件写回，三态（accepted / needs_review /
+			// rejected）可从事件流区分。验收判 rejected（既不达标也不待确认）时本轮不标
+			// 完成，按验收理由写失败终态——理由可直接展示给用户。
+			verdict, verdictErr := s.cloudAgentAcceptRun(context.Background(), runID, sessionJSONL, &state, true, "")
+			if verdictErr != nil {
+				return verdictErr
+			}
+			state.event(runID, "verdict", cloudAgentVerdictPayload(verdict))
+			if !verdict.Accepted && !verdict.NeedsReview {
+				current.Status = "failed"
+				current.FailureMessage = verdict.Reason
+				state.event(runID, "run_failed", map[string]any{"text": verdict.Reason, "reason": "acceptance_rejected"})
 				return cloudAgentSave(current, &state)
 			}
 
