@@ -39,6 +39,15 @@
         models:
           - id: !!js "process.env.YINGCE_SYSTEM_MODEL_ID"
 
+# ── 1b. Agent 默认模型：必须落在上面那条 yingce 路由上 ─────────────────────
+# dsh-base 的 agent-default-model 默认是 deepseek-official / deepseek-flash；
+# 不覆盖它，agent 会去要 DeepSeek 官方凭据，模型流量根本不会经过影策渠道代理
+# （实测：不加这段时一轮直接以凭据缺失失败）。
+- id: agent-default-model
+  config:
+    provider: yingce
+    model: !!js "process.env.YINGCE_SYSTEM_MODEL_ID"
+
 # ── 2. MCP server：本仓库的 dramagon MCP server（stdio） ─────────────────────
 # mcp-client 是 namespace plugin，一个实例连一个 server，所以这里 insert 一行。
 # 子进程 env = 父进程 env 去掉凭据形状（/KEY|PASSWORD|SECRET|TOKEN/i）与 DSH_*，

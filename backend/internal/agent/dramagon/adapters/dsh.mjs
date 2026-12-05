@@ -1,24 +1,101 @@
 // DSH adapter：拉起 `dsh --profile <profile> --json <task>`，把 NDJSON 运行事件
 // 翻译成 contract 事件（{event, message?, payload?}）。
 //
-// 事件形态来源（实测过程见票 01-07 报告）：
-//   本机 dsh 0.1.5-rc.1 的 headless 应用不认 `--json`（`error: unknown option '--json'`），
-//   且 launcher 靠 `import.meta.main` 自执行，Node 22 下整条命令空转（stdout/stderr 各 0 字节、
-//   退出码 0）。因此事件名与字段取自 npm 上与 launcher 最新版对齐的
-//   @deepseek-ai/dsh-headless@0.2.2-rc.5：
-//     lib/json-stream-*.js  projectJsonRun 写出的 NDJSON（每行一个 JSON 对象）
-//     lib/index.js          fail() 写 {type:"error"}；final 只在成功路径末尾写出
-//     lib/startup.js        --json 下把用法错误也写成 {type:"error"}
-//   即「未实测运行，映射基于 0.2.2-rc.5 源码」。升级 dsh 后先核对这三处，再改下面的表。
+// 事件形态来源（票 01-18 对真实 dsh 0.2.2-rc.5 实测，采样见
+// backend/internal/agent/dramagon/adapters/dsh.test.mjs 的真实采样用例）：
+//   session       {type, sessionId, cwd}
+//   status        {type, phase: turn_start|step_start|step_end|turn_end, turn, step?, usage?, reason?}
+//   thinking/text {type, text}
+//   tool_call     {type, callId, tool, input}
+//   tool_result   {type, callId, status: completed|error, result, error?}
+//   final         {type, sessionId, reason, text}（reason 为 turn/end 的 reason 或 null）
+//   error         {type, message}（headless 的 fail() 与 --json 用法错误）
+//   bridge_error / approval_wait：DSH 的 --json 投影不产生这两类（实测零命中），
+//     保留在表里供 adapter 自身与后续 DSH 版本使用，不得因为「没观察到」删掉。
+// 升级 dsh 后先跑一次真实采样，再改下面的表。
 //
 // 翻译层隔离：DSH 特有字段一律留在 payload 里，contract 顶层只有 event / message / payload。
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { CONTRACT_VERSION } from "./registry.mjs";
 
 const DEFAULT_PROFILE = "yingce";
+
+// 本 adapter 依赖的最低 dsh 版本：0.2.2-rc.5 之前的 headless 应用不认 `--json`
+// （0.1.5-rc.1 实测 `error: unknown option '--json'`），旧版必须响亮失败而不是空转。
+export const MIN_DSH_VERSION = "0.2.2-rc.5";
+
+// parseDshVersion 从 `dsh --version` 的输出里取语义版本；取不到返回 null。
+export function parseDshVersion(text) {
+  const matched = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(text ?? "");
+  if (!matched) return null;
+  return {
+    major: Number(matched[1]),
+    minor: Number(matched[2]),
+    patch: Number(matched[3]),
+    prerelease: matched[4] === undefined ? [] : matched[4].split("."),
+  };
+}
+
+// compareDshVersions 按 semver 比较（含预发布：0.2.2-rc.5 < 0.2.2 < 0.2.3-alpha.1）。
+export function compareDshVersions(left, right) {
+  for (const key of ["major", "minor", "patch"]) {
+    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+  }
+  if (left.prerelease.length === 0 && right.prerelease.length === 0) return 0;
+  // 正式版高于同版本号的任何预发布。
+  if (left.prerelease.length === 0) return 1;
+  if (right.prerelease.length === 0) return -1;
+  const length = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let index = 0; index < length; index += 1) {
+    const a = left.prerelease[index];
+    const b = right.prerelease[index];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    const numericA = /^\d+$/.test(a);
+    const numericB = /^\d+$/.test(b);
+    if (numericA && numericB) {
+      const valueA = Number(a);
+      const valueB = Number(b);
+      if (valueA !== valueB) return valueA < valueB ? -1 : 1;
+      continue;
+    }
+    // 数字标识符优先级低于字母标识符（semver 规则）。
+    if (numericA !== numericB) return numericA ? -1 : 1;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+// probeDshVersion 跑一次 `dsh --version` 判定版本是否满足要求。
+//   missing  dsh 根本不在 PATH 上：不在这里报错，交给真实 spawn 产出统一的
+//            `dsh spawn failed`，避免把「没装」和「版本不对」混成两种错误面。
+//   ok       版本满足要求。
+//   其余     dsh 在但版本过低 / 输出无法解析：一律响亮失败（旧版会静默空转）。
+export function probeDshVersion(command = "dsh") {
+  let result;
+  try {
+    result = spawnSync(command, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  } catch (error) {
+    return { ok: false, missing: true, reason: `dsh --version 无法执行: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (result.error) {
+    const missing = result.error.code === "ENOENT";
+    return { ok: false, missing, reason: `dsh --version 无法执行: ${result.error.message}` };
+  }
+  const raw = `${result.stdout ?? ""}`.trim();
+  const version = parseDshVersion(raw);
+  if (version === null) {
+    return { ok: false, reason: `dsh --version 没有给出可解析的版本号: ${JSON.stringify(raw.slice(0, 120))}` };
+  }
+  const found = `${version.major}.${version.minor}.${version.patch}${version.prerelease.length === 0 ? "" : `-${version.prerelease.join(".")}`}`;
+  if (compareDshVersions(version, parseDshVersion(MIN_DSH_VERSION)) < 0) {
+    return { ok: false, version: found, reason: `dsh ${found} 低于本 adapter 要求的 ${MIN_DSH_VERSION}（旧版 headless 不认 --json）` };
+  }
+  return { ok: true, version: found };
+}
 
 // 声明式翻译表：DSH 原生事件名（NDJSON 的 type 字段）→ contract EventKind。
 //   kind         固定映射的契约事件种类；null 表示契约没有对应 kind，不投影。
@@ -114,6 +191,11 @@ function messageOf(error) {
 export function createDshAdapter(options = {}) {
   const spawnFn = options.spawn ?? spawn;
   const env = options.env ?? process.env;
+  // 版本探测只在真拉起 dsh 时做：注入 spawn 的调用方本来就不跑 dsh（单元测试、
+  // 最小回路注入用例），给它们加探测会把「没装 dsh」变成新的失败面。
+  const versionProbe = options.versionProbe ?? (options.spawn === undefined ? probeDshVersion : null);
+  // 成功路径上的 stderr 诊断出口：契约没有诊断事件种类，写到 runtime 自己的 stderr。
+  const diagnostics = options.diagnostics ?? process.stderr;
 
   const adapter = {
     name: "dsh",
@@ -134,6 +216,22 @@ export function createDshAdapter(options = {}) {
       }
       const profile = (env.YINGCE_DSH_PROFILE ?? "").trim() || DEFAULT_PROFILE;
       const args = ["--profile", profile, "--json", task];
+
+      // 版本不够 / 探测不出版本时响亮失败，绝不静默空转（旧版 headless 不认 --json，
+      // 会以退出码 0 + 零事件结束）。dsh 不在 PATH 上时放行给下面的真实 spawn，
+      // 由它产出统一的 `dsh spawn failed`。
+      if (versionProbe) {
+        const probed = await versionProbe("dsh");
+        if (!probed || probed.ok !== true) {
+          if (!probed || probed.missing !== true) {
+            emit({
+              event: "runtime_error",
+              message: `dsh 版本不满足要求: ${probed?.reason ?? "版本探测没有返回结果"}`,
+            });
+            return;
+          }
+        }
+      }
 
       let child;
       try {
@@ -196,28 +294,43 @@ export function createDshAdapter(options = {}) {
         emitEvent({ event: "runtime_error", message: `dsh spawn failed: ${messageOf(spawnError)}` });
         return;
       }
-      // DSH 在 --json 模式下只在失败时写 stderr（`dsh: <code>: <message>`）。
+      // 真实 dsh 0.2.2-rc.5 在成功路径上也会写 stderr（实测：MCP 客户端启动失败会
+      // 重试并逐次写一行诊断，退出码仍是 0、final 的 reason.kind 仍是 completed）。
+      // 因此 stderr 非空本身不等于失败：只有「已发错误事件 / 退出码非 0 / 零投影事件」
+      // 才判失败，否则成功的一轮会被判成 runtime_error。
       const stderr = stderrText.trim();
-      if (stderr !== "") emitEvent({ event: "runtime_error", message: stderr });
-      // 静默崩溃（无错误事件、无 stderr）不能被下面的 settled 兜底掩盖成成功。
-      if (!failed && exitCode !== 0) {
-        emitEvent({
-          event: "runtime_error",
-          message: exitCode === null ? "dsh exited without an exit status" : `dsh exited with code ${exitCode}`,
-        });
+      const unsuccessful = failed || exitCode !== 0 || !projectedAny;
+      if (unsuccessful) {
+        if (stderr !== "") emitEvent({ event: "runtime_error", message: stderr });
+        // 静默崩溃（无错误事件、无 stderr）不能被 settled 兜底掩盖成成功。
+        if (!failed && exitCode !== 0) {
+          emitEvent({
+            event: "runtime_error",
+            message: exitCode === null ? "dsh exited without an exit status" : `dsh exited with code ${exitCode}`,
+          });
+        }
+        // 零投影事件 + 无错误 + 退出码 0 = 进程空转（launcher 静默退出 / 版本不匹配）。
+        // 真实 dsh 必先发 session；此时不能补 settled，否则 Go 侧会把空跑判成成功。
+        if (!failed && !projectedAny) {
+          emitEvent({
+            event: "runtime_error",
+            message: "dsh produced no runtime events; the process likely did not start (check dsh version and Node runtime)",
+          });
+        }
+        // 已发过错误事件时不补 settled——否则 Go 侧会同时收到 runtime_error 与 settled，
+        // ReadOutput 的 lastError 会被 settled 掩盖，空跑/崩溃被判成成功。
+        return;
       }
-      // 零投影事件 + 无错误 + 退出码 0 = 进程空转（launcher 静默退出 / 版本不匹配）。
-      // 真实 dsh 必先发 session；此时不能补 settled，否则 Go 侧会把空跑判成成功。
-      if (!failed && !projectedAny) {
+      // 成功路径：ReadOutput 缺 settled 就判失败；DSH 只在成功路径发 final，其余由这里补齐。
+      if (!settled) {
         emitEvent({
-          event: "runtime_error",
-          message: "dsh produced no runtime events; the process likely did not start (check dsh version and Node runtime)",
+          event: "settled",
+          payload: { synthesized: true, exitCode, ...(stderr === "" ? {} : { stderr }) },
         });
+        return;
       }
-      // ReadOutput 缺 settled 就判失败；DSH 只在成功路径发 final，其余路径由这里补齐。
-      // 但已发过错误事件时不补——否则 Go 侧会同时收到 runtime_error 与 settled，
-      // ReadOutput 的 lastError 会被 settled 掩盖，空跑/崩溃被判成成功。
-      if (!settled && !failed) emitEvent({ event: "settled", payload: { synthesized: true, exitCode } });
+      // DSH 自己的 final 已投影出 settled，payload 必须保真；诊断另走 stderr 汇。
+      if (stderr !== "") diagnostics.write(`${stderr}\n`);
     },
   };
 

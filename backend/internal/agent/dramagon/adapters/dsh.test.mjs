@@ -1,15 +1,24 @@
 // DSH adapter 与 adapter 注册表验收：node --test。
 //
-// 不真跑 dsh：翻译表直接喂原生事件，run 用注入的假 spawn（CI 上没有 dsh）。
-// 事件名与字段取自 @deepseek-ai/dsh-headless@0.2.2-rc.5 的 --json 投影源码
-// （本机 dsh 0.1.5-rc.1 不认 --json，实测过程见票 01-07 报告）。
+// 默认不真跑 dsh：翻译表直接喂原生事件，run 用注入的假 spawn（CI 上没有 dsh）。
+// 事件名与字段已在票 01-18 对真实 dsh 0.2.2-rc.5 实测核对（见文末「真实 DSH 采样」
+// 用例：设 YINGCE_DSH_SAMPLE=<真实 NDJSON 路径> 时逐类断言实测字段名与取值；
+// 该文件由 scripts/verify-dsh-e2e.mjs 真跑一次后落盘）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 
-import { TRANSLATORS, createDshAdapter, dshAdapter } from "./dsh.mjs";
+import {
+  MIN_DSH_VERSION,
+  TRANSLATORS,
+  compareDshVersions,
+  createDshAdapter,
+  dshAdapter,
+  parseDshVersion,
+} from "./dsh.mjs";
 import { CAPABILITIES, createRegistry, listAdapters, registerAdapter, resolveAdapter } from "./registry.mjs";
 
 // backend/internal/agent/contract/events.go 的 12 个 EventKind。
@@ -326,4 +335,278 @@ test("run 拒绝空 task，不拉起进程", async () => {
     assert.match(events[0].message, /non-empty request\.prompt/);
   }
   assert.equal(spawn.calls.length, 0);
+});
+
+// ── 版本探测（票 01-18：版本不满足必须响亮失败，不许静默空转）─────────────────
+test("版本比较按 semver 处理预发布，0.2.2-rc.5 是本 adapter 的下限", () => {
+  const min = parseDshVersion(MIN_DSH_VERSION);
+  assert.deepEqual(min, { major: 0, minor: 2, patch: 2, prerelease: ["rc", "5"] });
+  // 反例：把 rc 与 alpha 的顺序弄反、或忽略预发布，下面几条就会判错。
+  assert.equal(compareDshVersions(parseDshVersion("0.2.2-rc.4"), min), -1);
+  assert.equal(compareDshVersions(parseDshVersion("0.2.2-rc.5"), min), 0);
+  assert.equal(compareDshVersions(parseDshVersion("0.2.2"), min), 1);
+  assert.equal(compareDshVersions(parseDshVersion("0.2.3-alpha.1"), min), 1);
+  assert.equal(compareDshVersions(parseDshVersion("0.1.5-rc.1"), min), -1);
+  assert.equal(compareDshVersions(parseDshVersion("0.10.0"), parseDshVersion("0.9.9")), 1);
+  assert.equal(parseDshVersion(""), null);
+  assert.equal(parseDshVersion("no version here"), null);
+});
+
+test("run 在 dsh 版本低于要求时响亮失败且不拉起进程", async () => {
+  const spawn = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })] });
+  const probes = [];
+  const adapter = createDshAdapter({
+    spawn,
+    env: {},
+    versionProbe: (command) => {
+      probes.push(command);
+      return {
+        ok: false,
+        version: "0.1.5-rc.1",
+        reason: "dsh 0.1.5-rc.1 低于本 adapter 要求的 0.2.2-rc.5（旧版 headless 不认 --json）",
+      };
+    },
+  });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hello" }, emit);
+
+  assert.deepEqual(kindsOf(events), ["runtime_error"]);
+  assert.match(events[0].message, /版本不满足要求/);
+  assert.match(events[0].message, /0\.1\.5-rc\.1/);
+  // 反例：若不校验版本，旧版 dsh 会以退出码 0 + 零事件空转，这里就会 spawn 一次。
+  assert.equal(spawn.calls.length, 0);
+  assert.deepEqual(probes, ["dsh"]);
+});
+
+test("run 在探测不到版本时响亮失败；dsh 不在 PATH 时交给真实 spawn 报 spawn failed", async () => {
+  const unparsable = createDshAdapter({
+    spawn: fakeSpawn(),
+    env: {},
+    versionProbe: () => ({ ok: false, reason: 'dsh --version 没有给出可解析的版本号: ""' }),
+  });
+  const first = collect();
+  await unparsable.run({ prompt: "hi" }, first.emit);
+  assert.deepEqual(kindsOf(first.events), ["runtime_error"]);
+  assert.match(first.events[0].message, /版本不满足要求/);
+  assert.equal(unparsable.name, "dsh");
+
+  // dsh 根本不在 PATH 上：探测放行，由真实 spawn 产出统一的 spawn failed 错误面，
+  // 不把「没装」和「版本不对」混成两种错误。
+  const missingSpawn = fakeSpawn({ spawnError: new Error("ENOENT") });
+  const missing = createDshAdapter({
+    spawn: missingSpawn,
+    env: {},
+    versionProbe: () => ({ ok: false, missing: true, reason: "dsh --version 无法执行: spawnSync dsh ENOENT" }),
+  });
+  const second = collect();
+  await missing.run({ prompt: "hi" }, second.emit);
+  assert.deepEqual(kindsOf(second.events), ["runtime_error"]);
+  assert.match(second.events[0].message, /dsh spawn failed: ENOENT/);
+  assert.equal(missingSpawn.calls.length, 1);
+});
+
+test("run 在版本满足时照常拉起 dsh；注入 spawn 时不做版本探测", async () => {
+  const spawn = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })] });
+  const adapter = createDshAdapter({ spawn, env: {}, versionProbe: () => ({ ok: true, version: "0.2.2-rc.5" }) });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
+  assert.equal(spawn.calls.length, 1);
+
+  // 注入 spawn 的调用方本来就不跑 dsh：不给 versionProbe 时不得探测（否则「没装 dsh」
+  // 会把注入式最小回路变成新的失败面）。
+  const injected = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })] });
+  const quiet = createDshAdapter({ spawn: injected, env: {} });
+  const second = collect();
+  await quiet.run({ prompt: "hi" }, second.emit);
+  assert.deepEqual(kindsOf(second.events), ["session_snapshot", "settled"]);
+});
+
+// ── 成功路径上的 stderr 诊断（票 01-18 实测回归）──────────────────────────────
+test("成功路径上的 stderr 诊断不判失败（真实 dsh 会写 MCP 客户端诊断）", async () => {
+  const diagnostics = [];
+  const spawn = fakeSpawn({
+    lines: [
+      JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" }),
+      JSON.stringify({ type: "text", text: "完成" }),
+      JSON.stringify({ type: "final", sessionId: "s", reason: { kind: "completed" }, text: "完成" }),
+    ],
+    stderr: "缺少 YINGCE_MCP_BRIDGE_CMD：MCP server 需要 Go 侧执行桥\n",
+    exitCode: 0,
+  });
+  const adapter = createDshAdapter({ spawn, env: {}, diagnostics: { write: (chunk) => diagnostics.push(chunk) } });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+
+  // 反例：旧实现把任何 stderr 都发成 runtime_error，这一轮会被判失败且不发 settled。
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "message_delta", "settled"]);
+  assert.equal(events.filter((event) => event.event === "runtime_error").length, 0);
+  // DSH 自己的 final 已投影 settled，payload 保真；诊断走 stderr 汇，不进契约流。
+  assert.equal(events[2].payload.type, "final");
+  assert.deepEqual(diagnostics, ["缺少 YINGCE_MCP_BRIDGE_CMD：MCP server 需要 Go 侧执行桥\n"]);
+});
+
+test("成功但未发 final 时，补发的 settled 带 stderr 诊断", async () => {
+  const spawn = fakeSpawn({
+    lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })],
+    stderr: "mcp-client: retry 1\n",
+    exitCode: 0,
+  });
+  const adapter = createDshAdapter({ spawn, env: {}, diagnostics: { write: () => {} } });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
+  assert.equal(events[1].payload.synthesized, true);
+  assert.equal(events[1].payload.stderr, "mcp-client: retry 1");
+});
+
+// ── 真实 DSH 采样（票 01-18）：逐类核对 TRANSLATORS 的实测字段名与取值 ────────
+// 采样文件由 scripts/verify-dsh-e2e.mjs 真跑一次 dsh 后落盘（.local/cache/dsh-e2e/）；
+// 未提供时跳过——CI 与无 dsh 的机器上这份文件不存在，但翻译表仍由上面的注入用例守住。
+const SAMPLE_PATH = (process.env.YINGCE_DSH_SAMPLE ?? "").trim();
+
+// 每一类的实测字段名：required 必须逐字出现，optional 允许缺席；`truncated` 是
+// headless 的 payload 截断标记，任何一类都可能带。
+const MEASURED_FIELDS = {
+  session: { required: ["type", "sessionId", "cwd"], optional: [] },
+  status: { required: ["type", "phase", "turn"], optional: ["step", "usage", "reason"] },
+  thinking: { required: ["type", "text"], optional: [] },
+  text: { required: ["type", "text"], optional: [] },
+  tool_call: { required: ["type", "callId", "tool", "input"], optional: [] },
+  tool_result: { required: ["type", "callId", "status", "result"], optional: ["error"] },
+  final: { required: ["type", "sessionId", "reason", "text"], optional: [] },
+  error: { required: ["type", "message"], optional: [] },
+  // DSH 的 --json 投影不产生这两类（实测零命中）；字段形状照 adapter 自身约定。
+  bridge_error: { required: ["type", "message"], optional: [] },
+  approval_wait: { required: ["type"], optional: [] },
+};
+
+const STATUS_PHASES = ["turn_start", "step_start", "step_end", "turn_end"];
+
+function assertFields(type, event) {
+  const spec = MEASURED_FIELDS[type];
+  const keys = Object.keys(event);
+  for (const key of spec.required) {
+    assert.ok(keys.includes(key), `${type} 缺实测字段 ${key}: ${JSON.stringify(event)}`);
+  }
+  const allowed = new Set([...spec.required, ...spec.optional, "truncated"]);
+  for (const key of keys) {
+    assert.ok(allowed.has(key), `${type} 出现翻译表未覆盖的字段 ${key}: ${JSON.stringify(event)}`);
+  }
+}
+
+function assertValues(type, event) {
+  if (type === "session") {
+    assert.equal(typeof event.sessionId, "string");
+    assert.notEqual(event.sessionId, "");
+    assert.equal(typeof event.cwd, "string");
+    return;
+  }
+  if (type === "status") {
+    assert.ok(STATUS_PHASES.includes(event.phase), `status.phase 实测取值越界: ${event.phase}`);
+    assert.equal(typeof event.turn, "number");
+    if (event.phase === "step_start" || event.phase === "step_end") assert.equal(typeof event.step, "number");
+    if (event.usage !== undefined) {
+      assert.equal(typeof event.usage, "object");
+      assert.equal(typeof event.usage.inputTokens, "number");
+      assert.equal(typeof event.usage.outputTokens, "number");
+    }
+    if (event.phase === "turn_end") assert.equal(typeof event.reason?.kind, "string");
+    return;
+  }
+  if (type === "thinking" || type === "text") {
+    assert.equal(typeof event.text, "string");
+    assert.notEqual(event.text, "");
+    return;
+  }
+  if (type === "tool_call") {
+    assert.equal(typeof event.callId, "string");
+    assert.notEqual(event.callId, "");
+    assert.equal(typeof event.tool, "string");
+    assert.notEqual(event.tool, "");
+    assert.ok(event.input !== undefined, "tool_call 必须带 input");
+    return;
+  }
+  if (type === "tool_result") {
+    assert.ok(["completed", "error"].includes(event.status), `tool_result.status 实测取值越界: ${event.status}`);
+    assert.equal(typeof event.result, "string");
+    // 实测：status=error 时 error 字段可缺省——MCP 断连只有 result 文本
+    // （`Error: mcp-client(yingce): server is disconnected`），FS 类错误才带 {name, code}。
+    // 翻译表只按 status 选 kind，不读 error，因此两种形态都能投影。
+    if (event.error !== undefined) {
+      assert.equal(typeof event.error, "object");
+      if (event.error.code !== undefined) assert.equal(typeof event.error.code, "string");
+    }
+    return;
+  }
+  if (type === "final") {
+    assert.equal(typeof event.sessionId, "string");
+    assert.equal(typeof event.text, "string");
+    // 无终局 turn 时 reason 为 null；有终局时必须是带 kind 的对象。
+    if (event.reason !== null) assert.equal(typeof event.reason?.kind, "string");
+    return;
+  }
+  if (type === "error" || type === "bridge_error") {
+    assert.equal(typeof event.message, "string");
+    assert.notEqual(event.message, "");
+  }
+}
+
+// 每一类观测到的样本必须按翻译表投影成预期的契约事件种类。
+function expectedKind(event) {
+  if (event.type === "status") {
+    if (event.phase === "turn_start") return "message_start";
+    if (event.phase === "turn_end") return "message_end";
+    return null;
+  }
+  if (event.type === "tool_call") return null;
+  if (event.type === "tool_result") return event.status === "error" ? "error" : null;
+  if (event.type === "final") return event.reason?.kind === "error" ? "runtime_error" : "settled";
+  return TRANSLATORS[event.type].kind ?? null;
+}
+
+test("真实 DSH 采样：九类事件的字段名与取值逐条对上翻译表", (t) => {
+  if (SAMPLE_PATH === "") {
+    t.skip("设 YINGCE_DSH_SAMPLE=<真实 dsh NDJSON 路径> 启用（由 scripts/verify-dsh-e2e.mjs 落盘）");
+    return;
+  }
+  const events = readFileSync(SAMPLE_PATH, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line));
+  assert.ok(events.length > 0, "采样文件不能为空");
+
+  // 真实输出里不允许出现翻译表不认识的 type：出现即说明翻译表漏了一类。
+  for (const event of events) {
+    assert.ok(Object.hasOwn(TRANSLATORS, event.type), `真实 DSH 出现翻译表未覆盖的事件类型: ${event.type}`);
+  }
+
+  const seen = new Map();
+  for (const event of events) {
+    assertFields(event.type, event);
+    assertValues(event.type, event);
+    const projected = dshAdapter.project(event);
+    const want = expectedKind(event);
+    assert.equal(projected === null ? null : projected.event, want, `投影种类: ${JSON.stringify(event)}`);
+    if (!seen.has(event.type)) seen.set(event.type, []);
+    seen.get(event.type).push(event);
+  }
+
+  // tool_call 与 tool_result 按 callId 成对（实测：一次调用一条 result）。
+  for (const result of seen.get("tool_result") ?? []) {
+    const call = (seen.get("tool_call") ?? []).find((item) => item.callId === result.callId);
+    assert.ok(call, `tool_result ${result.callId} 没有对应的 tool_call`);
+  }
+
+  // DSH 的 --json 投影不产生桥错误与审批等待：实测零命中，但翻译表不得因此删类。
+  assert.equal((seen.get("bridge_error") ?? []).length, 0, "真实 DSH --json 不应产生 bridge_error");
+  assert.equal((seen.get("approval_wait") ?? []).length, 0, "真实 DSH --json 不应产生 approval_wait");
+  for (const type of Object.keys(MEASURED_FIELDS)) {
+    assert.ok(Object.hasOwn(TRANSLATORS, type), `翻译表缺 ${type}（不得因未观察到而删类）`);
+  }
+
+  // 采样至少要覆盖一次真实模型回复，否则这份文件证明不了 assistant 事件。
+  assert.ok((seen.get("text") ?? []).length > 0, "采样里必须有 text 事件（真实模型回复）");
+  assert.ok((seen.get("final") ?? []).length > 0, "采样里必须有 final 事件");
 });
