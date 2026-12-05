@@ -59,6 +59,13 @@ function processRequest(overrides = {}) {
   });
 }
 
+// 桥齐备（bridgeURL + bridgeToken + model.id）时宿主走桥回调环，adapter 分发面只在
+// 无桥的独立运行形态下可达。adapter 相关用例必须显式去掉桥与模型，否则测到的是桥环
+// 而不是注册表分发（JSON.stringify 会丢掉 undefined 键）。
+function adapterRequest(overrides = {}) {
+  return processRequest({ bridgeURL: undefined, bridgeToken: undefined, model: undefined, ...overrides });
+}
+
 function eventsOfKind(events, kind) {
   return events.filter((event) => event.event === kind);
 }
@@ -104,7 +111,7 @@ test("宿主分发：adapter.run 的原生事件经 project 写成契约事件",
     exit: () => {},
   });
 
-  await host.handleLine(processRequest({ adapter: "fake" }));
+  await host.handleLine(adapterRequest({ adapter: "fake" }));
 
   assert.equal(eventsOfKind(events, "settled").length, 1, `events: ${JSON.stringify(events)}`);
   assert.equal(eventsOfKind(events, "runtime_error").length, 0);
@@ -115,7 +122,7 @@ test("宿主分发：adapter.run 的原生事件经 project 写成契约事件",
 // 真实执行并回 settled，没装则 spawn 失败回 runtime_error，两条路径都不该让解析
 // 本身失败。缺省（不带 adapter 字段）落到 DEFAULT_ADAPTER（dsh），同样按终局判定。
 test("adapter 注册表按 name 解析（缺省与显式 dsh 都给出终局事件）", async () => {
-  for (const request of [processRequest(), processRequest({ adapter: "dsh" })]) {
+  for (const request of [adapterRequest(), adapterRequest({ adapter: "dsh" })]) {
     const { code, events } = await runRuntime([request]);
     const kinds = new Set(events.map((event) => event.event));
     assert.ok(
@@ -133,7 +140,7 @@ test("adapter 注册表按 name 解析（缺省与显式 dsh 都给出终局事�
   }
 
   // 未注册的名字：注册表解析失败。
-  const unknown = await runRuntime([processRequest({ adapter: "nope" })]);
+  const unknown = await runRuntime([adapterRequest({ adapter: "nope" })]);
   const unknownErrors = eventsOfKind(unknown.events, "runtime_error");
   assert.equal(unknownErrors.length, 1);
   assert.match(unknownErrors[0].message, /unknown Agent runtime adapter: nope/);
@@ -144,7 +151,7 @@ test("adapter 注册表按 name 解析（缺省与显式 dsh 都给出终局事�
 // 两个命名空间不能互相解释：runtime: "dramagon" 落到宿主里必须仍是默认 adapter
 //（dsh），绝不能把 runtime 名当成 adapter 名去解析。
 test("runtime 字段不参与 adapter 解析", async () => {
-  const { events } = await runRuntime([processRequest({ runtime: "dramagon" })]);
+  const { events } = await runRuntime([adapterRequest({ runtime: "dramagon" })]);
   for (const event of events) {
     assert.doesNotMatch(
       String(event.message ?? ""),
@@ -160,7 +167,7 @@ test("runtime 字段不参与 adapter 解析", async () => {
 });
 
 test("多条 JSONL 请求逐行应答", async () => {
-  const { events } = await runRuntime(["{not json", processRequest({ adapter: "nope" })]);
+  const { events } = await runRuntime(["{not json", adapterRequest({ adapter: "nope" })]);
   assert.equal(eventsOfKind(events, "runtime_error").length, 2, `events: ${JSON.stringify(events)}`);
   assert.equal(eventsOfKind(events, "settled").length, 0);
 });
@@ -168,7 +175,7 @@ test("多条 JSONL 请求逐行应答", async () => {
 // 反例：没有 settled 的应答（未知 adapter / 畸形输入）会让 Go 侧
 // ReadOutput 返回错误——上面用例已经断言这些路径 eventsOfKind(settled) 为 0。
 test("缺 settled 的应答必然让 Go 侧判失败", async () => {
-  for (const line of ["{not json", processRequest({ adapter: "nope" })]) {
+  for (const line of ["{not json", adapterRequest({ adapter: "nope" })]) {
     const { events } = await runRuntime([line]);
     assert.equal(eventsOfKind(events, "settled").length, 0, `line: ${line}`);
     assert.ok(eventsOfKind(events, "runtime_error").length > 0, `line: ${line}`);
@@ -200,7 +207,7 @@ test("container 执行位经宿主运行响亮报 runtime_error，不静默按 l
     exit: () => {},
   });
 
-  await host.handleLine(processRequest({ adapter: "boxed" }));
+  await host.handleLine(adapterRequest({ adapter: "boxed" }));
 
   const errors = eventsOfKind(events, "runtime_error");
   assert.equal(errors.length, 1, `events: ${JSON.stringify(events)}`);
