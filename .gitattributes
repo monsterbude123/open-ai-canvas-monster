@@ -2,3 +2,12 @@ plugin-packages/*.sh text eol=lf
 # 电商技能离线快照按原始字节做 sha256 校验（ecommerceskills.methodDigest），
 # 整个嵌入目录必须 LF 检出——CRLF 会改变摘要并在启动时 panic（catalog.go loadManagedCatalog）。
 backend/internal/ecommerceskills/** text eol=lf
+# 工具 schema golden 按字节比对（cloud_agent_tool_golden_test.go），内置技能文档按
+# `\n## 标题` 之类的正则取示例（cloud_agent_storyboard_skill_contract_test.go、
+# cloud_agent_previs_manual_test.go）。Windows autocrlf 检出成 CRLF 会让它们全部失败，
+# 而内容其实逐字节一致——必须钉 LF。
+backend/internal/app/testdata/** text eol=lf
+backend/builtin/** text eol=lf
+# 预演说明书按 ```` ```json\n ```` 这类正则取示例块（cloud_agent_previs_manual_test.go），
+# 同样是 CRLF 一进来就取不到块。
+backend/internal/prompts/previs-manual/** text eol=lf
