@@ -29,6 +29,12 @@ func (s *Service) startCloudAgentPi(userID, runID string) {
 		return
 	}
 
+	// 团队模式（票 01-13）：带任务级团队配置的 run 由宿主编排，不起单会话。
+	// 不带团队配置时这里什么都不做，行为与今天逐字一致。
+	if s.startCloudAgentTeamRun(userID, runID) {
+		return
+	}
+
 	s.piRunnerMu.Lock()
 	if s.piRunners == nil {
 		s.piRunners = make(map[string]context.CancelFunc)
