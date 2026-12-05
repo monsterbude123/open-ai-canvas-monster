@@ -120,7 +120,7 @@ function runCaptured(command, args, cwd, { shell = false } = {}) {
         const detail = (result.stderr || "").trim() || (result.stdout || "").trim();
         throw new Error(`${command} ${args.join(" ")} 失败（退出码 ${result.status}）${detail ? `：${detail.split("\n").slice(-8).join(" | ")}` : ""}`);
     }
-    return result.stdout || "";
+    return { stdout: result.stdout || "", stderr: result.stderr || "" };
 }
 
 /** 跑一条命令并把输出直接透出（构建过程要能实时看到）。 */
@@ -155,7 +155,10 @@ const generatorArgs = ["-C", "backend", "run", "./cmd/deploy-profile", "-profile
 console.log(`[build-deploy-profile] 重跑生成器：${GO} ${generatorArgs.join(" ")}`);
 let generatorStdout = "";
 try {
-    generatorStdout = runCaptured(GO, generatorArgs, ROOT);
+    const generator = runCaptured(GO, generatorArgs, ROOT);
+    generatorStdout = generator.stdout;
+    // go 的下载/告警走 stderr，原样透出，别让人以为没跑。
+    if (generator.stderr) process.stderr.write(generator.stderr);
 } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
 }
