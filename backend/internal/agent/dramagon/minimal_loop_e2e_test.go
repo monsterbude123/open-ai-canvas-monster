@@ -16,8 +16,8 @@ package dramagon
 //
 // 环境门：YINGCE_DSH_E2E 未设置时，真实 dsh 子用例整体跳过（本机/CI 自动跳过；
 // 本机 dsh 0.1.5-rc.2 headless 不认 --json，Node 22 下 launcher 静默空转，见票
-// 01-07 报告）。但 SkeletonSettledLoop 照常执行——用 adapter=pi 验证「拉起骨架 →
-// 骨架回 settled」最小回路，不依赖 dsh，环境门未启用时本文件也有真断言在跑。
+// 01-07 报告）。但 SkeletonProtocolLoop 照常执行——用畸形 JSON 验证「拉起骨架 →
+// 骨架应答 runtime_error」最小回路，不依赖 dsh，环境门未启用时本文件也有真断言在跑。
 //
 // 子进程纪律：context 到点取消即强杀进程树（Windows 走 taskkill /T，把骨架拉起的
 // dsh 一起收），WaitDelay 保证管道不挂住 Wait，测试结束不留孤儿。
@@ -180,16 +180,18 @@ func TestDSHMinimalLoop(t *testing.T) {
 	node, entrypoint := runtimeEntrypoint(t)
 	const deadline = 60 * time.Second
 
-	// 环境门未启用也有真断言：pi adapter 不依赖 dsh，验证「拉起骨架 → 骨架回
-	// settled」的最小回路本身可用（被测对象就是同目录 runtime.mjs）。
-	t.Run("SkeletonSettledLoop", func(t *testing.T) {
-		request := `{"bridgeURL":"http://127.0.0.1:1","prompt":"hello","tools":[{"name":"canvas_apply_ops"}],"adapter":"pi"}`
-		events := runRuntimeFeed(t, node, entrypoint, request, nil, deadline)
-		if countKind(events, "settled") != 1 {
-			t.Fatalf("期望恰好 1 个 settled，实际: %s", kindsSummary(events))
+	// 环境门未启用也有真断言：畸形 JSON 不依赖 dsh，验证「拉起骨架 → 骨架应答
+	// runtime_error」的最小回路本身可用（被测对象就是同目录 runtime.mjs）。
+	t.Run("SkeletonProtocolLoop", func(t *testing.T) {
+		events := runRuntimeFeed(t, node, entrypoint, "{not json", nil, deadline)
+		if countKind(events, "runtime_error") != 1 {
+			t.Fatalf("期望恰好 1 个 runtime_error，实际: %s", kindsSummary(events))
 		}
-		if countKind(events, "runtime_error") != 0 {
-			t.Fatalf("settled 路径不得带 runtime_error: %s", kindsSummary(events))
+		if firstMessage(events, "runtime_error") == "" {
+			t.Fatal("runtime_error 必须带 message")
+		}
+		if countKind(events, "settled") != 0 {
+			t.Fatalf("协议错误路径不得回 settled: %s", kindsSummary(events))
 		}
 	})
 

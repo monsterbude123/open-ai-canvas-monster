@@ -19,9 +19,23 @@ type cloudAgentPiBridge = agentruntime.Bridge
 // 两处都要维护 json tag。改为别名后只有 runtime 一处定义。
 type cloudAgentPiProcessRequest = agentruntime.ProcessRequest
 
+// llmConfigFromEnv 读取直连 OpenAI 兼容端点的最小配置。三项全非空才注入；
+// 任一缺失返回 nil，runtime 侧 llm 缺失时 dsh / 骨架按既有语义走。
+// 只在拉起 runtime 前的内存里存在，不落盘、不写日志。
+func llmConfigFromEnv() *agentruntime.LLMConfig {
+	baseURL := strings.TrimSpace(os.Getenv("YINGCE_LLM_BASE_URL"))
+	apiKey := strings.TrimSpace(os.Getenv("YINGCE_LLM_API_KEY"))
+	model := strings.TrimSpace(os.Getenv("YINGCE_LLM_MODEL"))
+	if baseURL == "" || apiKey == "" || model == "" {
+		return nil
+	}
+	return &agentruntime.LLMConfig{BaseURL: baseURL, APIKey: apiKey, Model: model}
+}
+
 func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, bridge cloudAgentPiBridge) error {
 	// request 已是 agentruntime.ProcessRequest（别名），无需逐字段搬运。
 	runtimeRequest := request
+	runtimeRequest.LLM = llmConfigFromEnv()
 	if endpoint := strings.TrimSpace(os.Getenv("YINGCE_AGENT_URL")); endpoint != "" {
 		return yingceagent.Run(ctx, endpoint, os.Getenv("YINGCE_AGENT_TOKEN"), os.Getenv("YINGCE_AGENT_BRIDGE_HOST"), runtimeRequest, agentruntime.Bridge(bridge))
 	}

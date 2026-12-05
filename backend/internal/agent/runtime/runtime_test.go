@@ -13,17 +13,17 @@ import (
 	"time"
 )
 
-// fakeRuntime 用一个假的 agent-runtime.mjs 替换真实运行时，只验证 Go 侧的进程与输出处理。
+// fakeRuntime 用一个假的 runtime.mjs 替换真实 Dramagon 运行时，只验证 Go 侧的进程与输出处理。
 func fakeRuntime(t *testing.T, script string) {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "agent-runtime.mjs"), []byte(script), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "runtime.mjs"), []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CANVAS_PI_RUNTIME_DIR", dir)
+	t.Setenv("CANVAS_DRAMAGON_RUNTIME_DIR", dir)
 	t.Setenv("YINGCE_AGENT_TEMP_DIR", filepath.Join(t.TempDir(), "runs"))
 }
 

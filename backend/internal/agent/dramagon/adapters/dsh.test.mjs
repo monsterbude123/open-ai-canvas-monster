@@ -139,7 +139,7 @@ test("四个协议层事件映射正确", () => {
     adapter.project({ type: "approval_wait", reason: "awaiting_approval", approvalId: "approval-7" }).event,
     "approval_wait",
   );
-  // 协议层事件的 DSH/pi 私有字段同样留在 payload，不进 contract 顶层。
+  // 协议层事件的 DSH 私有字段同样留在 payload，不进 contract 顶层。
   const approval = adapter.project({ type: "approval_wait", reason: "awaiting_approval", approvalId: "approval-7" });
   assert.equal(approval.approvalId, undefined);
   assert.equal(approval.payload.approvalId, "approval-7");

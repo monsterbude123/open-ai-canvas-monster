@@ -15,7 +15,7 @@ import (
 // RunConfig 是任务级的执行配置：每任务可指定 runtime / Agent / 模型 / 工作空间。
 // 四个字段全部可选——缺省即现状行为（走默认链路），不指定不改变任何既有语义。
 type RunConfig struct {
-	// Runtime 是运行时实现标识（pi / dramagon / dsh…），经注册表解析。
+	// Runtime 是运行时实现标识（dramagon / dsh…），经注册表解析。
 	Runtime string `json:"runtime,omitempty"`
 	// Agent 是 adapter 标识。
 	Agent string `json:"agent,omitempty"`

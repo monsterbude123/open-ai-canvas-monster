@@ -54,7 +54,7 @@ func TestRunConfigWiringDefaultRequestOmitsRunConfig(t *testing.T) {
 
 // TestRunConfigWiringSerializesRuntimeForRegisteredRuntimes 断言前端 T3 的 runConfig 契约。
 func TestRunConfigWiringSerializesRuntimeForRegisteredRuntimes(t *testing.T) {
-	for _, name := range []string{"dramagon", "pi"} {
+	for _, name := range []string{"dramagon"} {
 		encoded, err := json.Marshal(CloudAgentRequest{RunConfig: &CloudAgentRunConfig{Runtime: name}})
 		if err != nil {
 			t.Fatalf("序列化 runtime=%q 失败: %v", name, err)
@@ -207,19 +207,18 @@ func TestRunConfigWiringExecutionRequestKeepsConfiguredRuntime(t *testing.T) {
 }
 
 // TestRunConfigWiringSelectsConfiguredRuntime 断言配置真的经注册表选中了对应实现：
-// 用两个只打印一条 runtime_error 的假入口顶替 pi 与 dramagon，内嵌进程路径不需要网络、
+// 用只打印一条 runtime_error 的假入口顶替 dramagon，内嵌进程路径不需要网络、
 // 数据库或真实 adapter，却能分辨「请求里的 runtime 有没有落到 ProcessRequest.Runtime」。
 //
 // 未知 runtime 的断言在任何机器上都会跑（注册表在申请进程名额、创建运行目录之前就报错）；
-// 「拉起哪个假实现」需要 runtime 运行目录，本机（Windows 目录权限模型）过不了私有性校验，
+// 「拉起假实现」需要 runtime 运行目录，本机（Windows 目录权限模型）过不了私有性校验，
 // 此时跳过，CI 上会真跑。
 func TestRunConfigWiringSelectsConfiguredRuntime(t *testing.T) {
 	t.Setenv("YINGCE_AGENT_URL", "")
 	t.Setenv("YINGCE_AGENT_TEMP_DIR", t.TempDir())
-	t.Setenv("CANVAS_PI_RUNTIME_DIR", fakeAgentRuntimeDir(t, "agent-runtime.mjs", "fake-pi"))
 	t.Setenv("CANVAS_DRAMAGON_RUNTIME_DIR", fakeAgentRuntimeDir(t, "runtime.mjs", "fake-dramagon"))
 
-	// 未知 runtime：注册表必须报错，且不得静默回退到默认 pi。
+	// 未知 runtime：注册表必须报错，且不得静默回退到默认实现。
 	// 这一条证明请求里的 runtime 标识确实进了 agentruntime.ProcessRequest.Runtime。
 	err := runWiringAgentRuntime("nonexistent-runtime")
 	if err == nil {
@@ -228,7 +227,7 @@ func TestRunConfigWiringSelectsConfiguredRuntime(t *testing.T) {
 	if !strings.Contains(err.Error(), `unknown Agent runtime "nonexistent-runtime"`) {
 		t.Fatalf("未知 runtime：error = %v, want 含 unknown Agent runtime 与 runtime 名", err)
 	}
-	if strings.Contains(err.Error(), "fake-pi") || strings.Contains(err.Error(), "fake-dramagon") {
+	if strings.Contains(err.Error(), "fake-dramagon") {
 		t.Fatalf("未知 runtime 被静默回退到某个实现: %v", err)
 	}
 
@@ -237,11 +236,9 @@ func TestRunConfigWiringSelectsConfiguredRuntime(t *testing.T) {
 		name    string
 		runtime string
 		want    string
-		notWant string
 	}{
-		{"缺省走默认 pi", "", "fake-pi", "fake-dramagon"},
-		{"显式 pi", "pi", "fake-pi", "fake-dramagon"},
-		{"dramagon", "dramagon", "fake-dramagon", "fake-pi"},
+		{"缺省走默认 dramagon", "", "fake-dramagon"},
+		{"显式 dramagon", "dramagon", "fake-dramagon"},
 	} {
 		err := runWiringAgentRuntime(testCase.runtime)
 		if err == nil {
@@ -256,9 +253,6 @@ func TestRunConfigWiringSelectsConfiguredRuntime(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), testCase.want) {
 			t.Fatalf("%s：error = %v, want 含 %s（注册表必须按请求选中对应实现）", testCase.name, err, testCase.want)
-		}
-		if strings.Contains(err.Error(), testCase.notWant) {
-			t.Fatalf("%s：error = %v, 不应命中 %s", testCase.name, err, testCase.notWant)
 		}
 	}
 	if unsupported != "" {

@@ -77,18 +77,11 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
           cache: true
+      # node 供需要拉起内嵌 Dramagon runtime（exec node）的 Go 用例使用；
+      # runtime 只依赖 node: 内置模块，不需要 npm install。
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: npm
-          cache-dependency-path: backend/agent-runtime/pi/package-lock.json
-      - name: Install Pi Agent runtime dependencies
-        working-directory: backend/agent-runtime/pi
-        run: npm ci --omit=dev --ignore-scripts
-      - name: Test Pi Agent runtime
-        if: matrix.shard == 'rest'
-        working-directory: backend/agent-runtime/pi
-        run: node --test *.test.mjs
       - name: Checkout Redis source for integration tests
         uses: actions/checkout@v4
         with:

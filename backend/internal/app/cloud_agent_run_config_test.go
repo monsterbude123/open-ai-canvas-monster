@@ -24,10 +24,10 @@ func TestRunConfigResolveDefaultsToZeroConfig(t *testing.T) {
 
 func TestRunConfigResolveKeepsRegisteredRuntimes(t *testing.T) {
 	service := &Service{dataDir: t.TempDir()}
-	// 这两个名字必须真的登记在 internal/agent/runtime 的 runtimeRegistry 里；
+	// 这个名字必须真的登记在 internal/agent/runtime 的 runtimeRegistry 里；
 	// 若实现把未知 runtime 静默回退成默认，本用例仍会通过，因此由
 	// TestRunConfigResolveRejectsUnknownRuntime 承担反例判定。
-	for _, name := range []string{"pi", "dramagon"} {
+	for _, name := range []string{"dramagon"} {
 		config, err := service.ResolveRunConfig(CloudAgentRunConfig{Runtime: name})
 		if err != nil {
 			t.Fatalf("ResolveRunConfig(runtime=%q) error = %v, want nil", name, err)
@@ -147,7 +147,6 @@ func TestRunConfigResolveMatchesValidate(t *testing.T) {
 	roots := service.agentWorkspaceRoots()
 	inputs := []CloudAgentRunConfig{
 		{},
-		{Runtime: "pi"},
 		{Runtime: "dramagon"},
 		{Runtime: "nonexistent-runtime"},
 		{Runtime: "   "},
@@ -173,14 +172,14 @@ func TestRunConfigResolveMatchesValidate(t *testing.T) {
 
 func TestRunConfigResolveJSONFieldNames(t *testing.T) {
 	var input CloudAgentRunConfig
-	raw := `{"runtime":"pi","agent":"dsh","model":"model-x","workspace":"proj-a"}`
+	raw := `{"runtime":"dramagon","agent":"dsh","model":"model-x","workspace":"proj-a"}`
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
 		t.Fatalf("反序列化请求配置失败: %v", err)
 	}
-	if input.Runtime != "pi" || input.Agent != "dsh" || input.Model != "model-x" || input.Workspace != "proj-a" {
+	if input.Runtime != "dramagon" || input.Agent != "dsh" || input.Model != "model-x" || input.Workspace != "proj-a" {
 		t.Fatalf("请求配置字段名契约被破坏: %+v", input)
 	}
-	encoded, err := json.Marshal(dramagon.RunConfig{Runtime: "pi", Agent: "dsh", Model: "model-x", Workspace: "proj-a"})
+	encoded, err := json.Marshal(dramagon.RunConfig{Runtime: "dramagon", Agent: "dsh", Model: "model-x", Workspace: "proj-a"})
 	if err != nil {
 		t.Fatalf("序列化 dramagon.RunConfig 失败: %v", err)
 	}

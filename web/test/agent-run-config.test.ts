@@ -50,12 +50,13 @@ describe("TestAgentRunConfig", () => {
     });
 
     test("pi / dsh 映射到各自真实执行入口（不静默回退）", () => {
-        assert.deepEqual(executionAgentRunConfig("pi"), { runtime: "pi" });
         assert.deepEqual(executionAgentRunConfig("dsh"), { runtime: "dramagon", agent: "dsh" });
+        // pi 执行进程已退役：不再有指向它的映射，误传也被忽略（不静默回退到旧链路）。
+        assert.equal(executionAgentRunConfig("pi" as never), undefined);
     });
 
     test("契约完整性：执行 Agent 选项恰好是两个真实入口", () => {
-        assert.deepEqual(EXECUTION_AGENT_OPTIONS, ["pi", "dsh"]);
+        assert.deepEqual(EXECUTION_AGENT_OPTIONS, ["dsh"]);
     });
 
     test("不污染既有字段：加了 runConfig 后 prompt / canvasId / permissionMode 等值不变", () => {

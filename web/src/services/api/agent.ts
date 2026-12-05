@@ -174,21 +174,17 @@ const AGENT_RUN_CONFIG_KEYS = ["runtime", "agent", "model", "workspace"] as cons
 
 /**
  * 任务级「执行 Agent」选择——产品面上只有一个概念（REQ-08：指定执行它的 Agent）。
- * pi = 既有默认链路；dsh = 走 Dramagon 骨架拉起 DSH CLI。
- * 两者的 runtime 进程 / adapter 解析是后端内部细节，不暴露给用户（D-16：共用同一份配置形状）。
+ * 旧 pi 执行进程已退役，dramagon 是唯一 runtime（后端默认）；dsh = 骨架拉起 DSH CLI。
+ * runtime / adapter 的解析是后端内部细节，不暴露给用户（D-16：共用同一份配置形状）。
  */
-export type ExecutionAgent = "pi" | "dsh";
+export type ExecutionAgent = "dsh";
 
-/** 选择器选项：pi = 既有默认链路；dsh = 走 Dramagon 骨架拉起 DSH CLI（需运行环境支持）。 */
-export const EXECUTION_AGENT_OPTIONS = ["pi", "dsh"] as const;
-
-/** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
+/** 选择器选项：dsh = Dramagon 骨架拉起 DSH CLI（需运行环境支持）。「自动」= 后端默认 dramagon。 */
+export const EXECUTION_AGENT_OPTIONS = ["dsh"] as const;
 
 /** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
 export function executionAgentRunConfig(agent: ExecutionAgent | "" | null | undefined): AgentRunConfig | undefined {
     switch (agent) {
-        case "pi":
-            return { runtime: "pi" };
         case "dsh":
             return { runtime: "dramagon", agent: "dsh" };
         default:

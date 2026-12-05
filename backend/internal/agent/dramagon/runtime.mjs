@@ -1,27 +1,53 @@
-// Dramagon runtime 骨架：stdio + JSONL 协议层。
+// Dramagon runtime：stdio + JSONL 协议层 + 最小真实执行环。
 //
-// 本票（01-06 T2）只做到「能被 Go 拉起、能回 settled」：不实现任何真实 CLI 调用，
-// 不连 bridge，不写会话文件。真实执行留给后续票。
+// 请求带 llm 配置（Go 侧从 YINGCE_LLM_* 环境变量注入）时，入口直连 OpenAI 兼容
+// 端点（llm.mjs）执行一轮并回完整事件流；没带 llm 时走 adapter 注册表（默认 dsh，
+// 拉起 CLI 并翻译 NDJSON 事件）。桥回调（/model /tool /event）作为 fallback 不实现，
+// 留后续票。旧 pi 执行进程（agent-runtime.mjs）已退役，本文件是唯一内嵌 runtime 入口。
 //
 // 请求里两个名字分属两个命名空间，不要混用：
-//   runtime  Go 侧注册表的 key，决定拉起哪个入口文件（pi → agent-runtime.mjs，
-//            dramagon → 本文件）。骨架不解释它。
-//   adapter  本文件内部 adapter 注册表的 key，默认 pi。
+//   runtime  Go 侧注册表的 key，决定拉起哪个入口文件（dramagon → 本文件）。
+//            宿主不解释它。
+//   adapter  本文件内部 adapter 注册表的 key，默认 dsh。
 //
-// stdout 事件形状复刻 backend/agent-runtime/pi/agent-runtime.mjs：
+// stdout 事件形状（contract.go 的 EventKind）：
+//   message_start / message_delta / message_end   openai 执行路径的对话事件
 //   settled        成功完成（Go 侧 ReadOutput 返回 nil）
 //   runtime_error  失败，带 message（Go 侧 ReadOutput 返回 error）
 //   approval_wait  等待审批，不是失败（Go 侧 ReadOutput 识别但不当作错误）
-//   bridge_error   只在 adapter 投影面里保留，骨架自身不主动发
+//   bridge_error   只在 adapter 投影面里保留，宿主自身不主动发
 // Go 侧消费方：backend/internal/agent/runtime/runtime.go 的 ReadOutput。
 
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-import { CONTRACT_VERSION, createRegistry, registerAdapter, resolveAdapter } from "./adapters/registry.mjs";
+import { createRegistry, registerAdapter, resolveAdapter } from "./adapters/registry.mjs";
 import { dshAdapter } from "./adapters/dsh.mjs";
+import { callChatCompletions } from "./llm.mjs";
 
-const DEFAULT_ADAPTER = "pi";
+const DEFAULT_ADAPTER = "dsh";
+
+// llmOf 从请求里解析直连 OpenAI 兼容端点的配置（Go 侧从 YINGCE_LLM_* 环境变量
+// 注入，全非空才带这个字段）。返回 null 表示请求没带 llm——runtime 侧 llm 缺失时
+// dsh / 骨架按既有语义走；带了但形状残缺是协议违约，直接抛错响亮失败，
+// 绝不静默降级（错误消息只描述字段形状，不含 apiKey）。
+function llmOf(request) {
+  const llm = request.llm;
+  if (llm === undefined || llm === null) return null;
+  const malformed = "Agent runtime request field llm must be an object with non-empty baseUrl, apiKey and model";
+  if (typeof llm !== "object" || Array.isArray(llm)) {
+    throw new Error(malformed);
+  }
+  const { baseUrl, apiKey, model } = llm;
+  if (
+    typeof baseUrl !== "string" || baseUrl.trim() === "" ||
+    typeof apiKey !== "string" || apiKey.trim() === "" ||
+    typeof model !== "string" || model.trim() === ""
+  ) {
+    throw new Error(malformed);
+  }
+  return { baseUrl, apiKey, model };
+}
 
 // stdout 事件写出（宿主默认面；测试经 createRuntimeHost 注入收集器，不污染真实 stdout）。
 function emit(event, payload = {}) {
@@ -33,80 +59,41 @@ function messageOf(error) {
 }
 
 // adapter 注册表：形状照 contract.go 的 Adapter（name / contractVersion / project）。
-// run 是骨架的执行钩子，不属于契约面；缺省 run 表示「只声明、尚未实现」。
+// run 是 adapter 的执行钩子，不属于契约面；缺省 run 表示「只声明、尚未实现」。
 // 校验（声明的 capability 必须有实现）集中在 adapters/registry.mjs。
 const registry = createRegistry();
 
-// 骨架的审批触发器：request.permissions.pause === "model" | "tool"。
-// 两种形状照 pi：模型步暂停只带 reason（agent-runtime.mjs:173），
-// 工具步暂停带 approvalId / toolName / callId（agent-runtime.mjs:241）。
-function pauseMode(request) {
-  const pause = request.permissions?.pause;
-  return pause === "model" || pause === "tool" ? pause : "";
-}
-
-function firstToolName(request) {
-  const tool = Array.isArray(request.tools) ? request.tools[0] : undefined;
-  return tool && typeof tool === "object" && typeof tool.name === "string" ? tool.name : "tool";
-}
-
-// pi 形状 adapter：把 runtime 原生事件投影成契约事件（复刻 pi 的 stdout 形状）。
-const piAdapter = {
-  name: "pi",
-  contractVersion: CONTRACT_VERSION,
-  capabilities: ["events", "run"],
-  project(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    switch (raw.type) {
-      case "settled":
-        return {
-          event: "settled",
-          contextUsage: raw.contextUsage ?? null,
-          sessionFile: raw.sessionFile ?? "",
-          entries: raw.entries ?? 0,
-        };
-      case "runtime_error":
-        return { event: "runtime_error", message: String(raw.message ?? "Agent runtime failed") };
-      case "bridge_error":
-        return { event: "bridge_error", message: String(raw.message ?? "Agent bridge failed") };
-      case "approval_wait":
-        if (raw.approvalId) {
-          return {
-            event: "approval_wait",
-            approvalId: String(raw.approvalId),
-            toolName: String(raw.toolName ?? ""),
-            callId: String(raw.callId ?? ""),
-          };
-        }
-        return { event: "approval_wait", reason: String(raw.reason ?? "awaiting_approval") };
-      default:
-        // 认不出的原生事件交给宿主兜底（contract 的 ok=false）。
-        return null;
-    }
-  },
-  run(request) {
-    const permissions = request.permissions ?? {};
-    const native = [];
-    const pause = pauseMode(request);
-    if (pause === "model") {
-      native.push({ type: "approval_wait", reason: permissions.reason ?? "awaiting_approval" });
-    } else if (pause === "tool") {
-      native.push({
-        type: "approval_wait",
-        approvalId: permissions.approvalId ?? "approval-1",
-        toolName: firstToolName(request),
-        callId: permissions.callId ?? "call-1",
-      });
-    }
-    // pi 在审批暂停后仍然收尾并发出 settled；骨架照此保持 Go 侧判定不变。
-    native.push({ type: "settled", contextUsage: null, sessionFile: "", entries: 0 });
-    return native;
-  },
-};
-
 // dsh adapter 由 adapters/dsh.mjs 提供：拉起 dsh 并把 NDJSON 翻译成契约事件。
-registerAdapter(registry, piAdapter);
 registerAdapter(registry, dshAdapter);
+
+// openai 真实执行路径：请求带 llm 配置时，dramagon 入口直连 OpenAI 兼容端点跑
+// 一轮最小执行环（不含工具调用与多步编排，属后续票）。事件顺序照 contract.go 的
+// EventKind：message_start → message_delta（非流式，整段 content 一次发出）→
+// message_end → settled。失败只发 runtime_error、不发 settled（Go 侧 ReadOutput
+// 据此判失败）；错误消息不得含 apiKey——llm.mjs 已保证，这里不做二次包装。
+async function runLLMTurn(request, llm, { writeEvent, llmCall, exit }) {
+  const messageId = `msg-${request.runId || request.sessionId || "1"}`;
+  writeEvent("message_start", { role: "assistant", messageId });
+  try {
+    const { content, usage } = await llmCall({
+      baseUrl: llm.baseUrl,
+      apiKey: llm.apiKey,
+      model: llm.model,
+      prompt: typeof request.prompt === "string" ? request.prompt : "",
+      systemPrompt: typeof request.systemPrompt === "string" ? request.systemPrompt : "",
+    });
+    writeEvent("message_delta", { delta: content, messageId });
+    writeEvent("message_end", {
+      message: { role: "assistant", content: [{ type: "text", text: content }] },
+      contextUsage: null,
+      usage: usage ?? null,
+    });
+    writeEvent("settled", { contextUsage: null, sessionFile: "", entries: 0 });
+  } catch (error) {
+    writeEvent("runtime_error", { message: messageOf(error) });
+    exit(1);
+  }
+}
 
 // createRuntimeHost 组装骨架的行协议分发面（照 mcp-server.mjs 的 createMcpServer 模式）：
 // registry / emit / exit 可注入，测试用自建注册表与收集器驱动同一段分发逻辑，
@@ -117,6 +104,9 @@ export function createRuntimeHost(options = {}) {
   const exit = options.exit ?? ((code) => {
     process.exitCode = code;
   });
+  // llmCall 是 openai 执行路径的模型调用注入点：缺省直连真实端点，
+  // 测试可替换成假实现驱动同一段事件序列逻辑。
+  const llmCall = typeof options.llmCall === "function" ? options.llmCall : callChatCompletions;
 
   // 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter、执行位不支持）直接发
   // runtime_error，不经过 adapter 投影——它们不是 runtime 原生事件。
@@ -141,6 +131,19 @@ export function createRuntimeHost(options = {}) {
     if (!request || typeof request !== "object" || Array.isArray(request)) {
       fail("Agent runtime request must be a JSON object");
       return;
+    }
+    // 真实执行位优先：带 llm 配置的请求由 dramagon 入口直连 OpenAI 兼容端点执行，
+    // 不进 adapter 注册表（dsh 是 CLI 投影面；直连端点是本入口自己的执行能力，
+    // 不是某个 adapter 的）。
+    let llm;
+    try {
+      llm = llmOf(request);
+    } catch (error) {
+      fail(messageOf(error));
+      return;
+    }
+    if (llm) {
+      return runLLMTurn(request, llm, { writeEvent, llmCall, exit });
     }
     if (request.adapter !== undefined && typeof request.adapter !== "string") {
       fail("Agent runtime request field adapter must be a string");
@@ -181,6 +184,13 @@ export function createRuntimeHost(options = {}) {
   }
 
   return { handleLine };
+}
+
+// createDramagonRuntime 是 dramagon 入口的具名装配面：与 createRuntimeHost 同参，
+// 含 llmCall 注入点（openai 执行路径的测试替换位）。名字即入口语义——「dramagon
+// 走真实执行」的可注入测试面在这里，宿主分发逻辑只有一份。
+export function createDramagonRuntime(options = {}) {
+  return createRuntimeHost(options);
 }
 
 async function main() {
