@@ -577,13 +577,26 @@ func (s *Service) completeCloudAgentPiRun(userID, runID string) error {
 				return cloudAgentSave(current, &state)
 			}
 
-			if state.Request.ActionContract.RequiredTool != "" && !cloudAgentActionContractSatisfied(&state) && !state.RequiredActionNudged && !cloudAgentStepBudgetExhausted(&state) {
+			// 必需工具在本 run 不可用时按「无契约」收尾：可用性判定与建 run 侧的
+			// cloudAgentActionContractForRun 同源（cloudAgentToolAllowed），修复前已落库或经
+			// 其它路径进来的 run 仍带着模型这一轮拿不到的工具，照旧判失败就是随机失败。
+			// 工具可用时两个闸原样严格：没调工具先催办，催办后仍无真实回执仍判失败。
+			requiredTool := state.Request.ActionContract.RequiredTool
+			requiredToolUnavailable := requiredTool != "" && !cloudAgentToolAllowed(state.Request, requiredTool)
+			if requiredToolUnavailable {
+				state.event(runID, "required_action_skipped", map[string]any{
+					"text":         "必需工具 " + requiredTool + " 在本轮不可用，按无契约收尾",
+					"reason":       "required_tool_unavailable",
+					"requiredTool": requiredTool,
+				})
+			}
+			if requiredTool != "" && !requiredToolUnavailable && !cloudAgentActionContractSatisfied(&state) && !state.RequiredActionNudged && !cloudAgentStepBudgetExhausted(&state) {
 				state.RequiredActionNudged = true
 				state.PiResumePrompt = cloudAgentPiRequiredActionNudge(&state)
 				resumed = true
 				return cloudAgentSave(current, &state)
 			}
-			if state.Request.ActionContract.RequiredTool != "" && !cloudAgentActionContractSatisfied(&state) {
+			if requiredTool != "" && !requiredToolUnavailable && !cloudAgentActionContractSatisfied(&state) {
 				current.Status = "failed"
 				current.FailureMessage = "用户要求的实际操作尚未完成，Agent 未获得真实成功回执"
 				state.event(runID, "run_failed", map[string]any{"text": current.FailureMessage, "reason": "required_action_not_completed"})

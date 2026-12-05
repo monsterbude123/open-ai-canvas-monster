@@ -25,8 +25,10 @@
 //   TEAM_E2E_CANVAS_ID       指定画布（缺省取账号下第一个画布）
 //   TEAM_E2E_TIMEOUT_MS      单轮轮询上限（默认 600000）
 //
-// 输出：末行 S13_OK pass=3/3 / S13_FAIL pass=N/3 / SKIP（外加一行
-// S13_RUNTIME_SWITCH_BLOCKED 或 S13_RUNTIME_SWITCH_OK）。S13_FAIL 以非零退出。
+// 输出：末行三态——S13_OK（两 Agent 协作 + 画布发起 + runtime 切换三条全成立）/
+// S13_PARTIAL runtimeSwitch=not_applicable（协作与画布发起成立、runtime 切换未达成，末行
+// 点名未达成子项与它的前置）/ S13_FAIL（外加一行 S13_RUNTIME_SWITCH_BLOCKED 或
+// S13_RUNTIME_SWITCH_OK）。S13_PARTIAL 与 S13_FAIL 都以非零退出：未达成不得被退出码当成绿。
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -181,11 +183,15 @@ async function waitTerminal(runId) {
 }
 
 // assertCollaboration 核对一轮团队 run 的三条判据 + 成员真实执行事实。
-async function assertCollaboration(runId, { managerModel, workerModel }) {
+async function assertCollaboration(runId, { managerModel, workerModel, canvasId }) {
   const { run, events } = await waitTerminal(runId);
   const failures = [];
   if (run.status !== "completed") {
     failures.push(`运行未成功收尾（status=${run.status}${run.failureMessage ? `，${run.failureMessage}` : ""}）`);
+  }
+  // 画布发起：父 run 必须绑在请求发起的那张画布上（成员 run 是平台级无画布，这里只看父 run）。
+  if (canvasId !== undefined && canvasId !== "" && run.canvasId !== canvasId) {
+    failures.push(`父 run 未绑在发起画布上（canvasId=${JSON.stringify(run.canvasId)}，期望 ${canvasId}）`);
   }
 
   const started = eventsOf(events, "team_started");
@@ -298,7 +304,7 @@ async function main() {
   for (let pass = 1; pass <= PASSES; pass++) {
     const runId = await createTeamRun({ canvasId, managerModel, workerModel });
     console.log(`pass ${pass}/${PASSES}: team run created: ${runId}`);
-    const result = await assertCollaboration(runId, { managerModel, workerModel });
+    const result = await assertCollaboration(runId, { managerModel, workerModel, canvasId });
     results.push(result);
     console.log(`pass ${pass}/${PASSES}: status=${result.run.status} events=${result.events.length}`);
     console.log(`pass ${pass}/${PASSES}: event types=${JSON.stringify(Object.fromEntries([...new Set(result.events.map((event) => event.type))].map((type) => [type, eventsOf(result.events, type).length])))}`);
@@ -312,7 +318,8 @@ async function main() {
 
   // 「同一任务可切换 runtime」子判据：注册表只有 1 个可解析 key 时标 blocked，不冒充。
   const runtimes = registeredRuntimes();
-  if (runtimes.length < 2) {
+  const runtimeSwitchApplicable = runtimes.length >= 2;
+  if (!runtimeSwitchApplicable) {
     console.log(
       `S13_RUNTIME_SWITCH_BLOCKED 注册表只有 ${runtimes.length} 个可解析 runtime key（${JSON.stringify(runtimes)}）；` +
         "前置是登记第二个 key，不得用同一 runtime 换 adapter 冒充",
@@ -323,7 +330,7 @@ async function main() {
     for (let pass = 1; pass <= PASSES; pass++) {
       const switchedRunId = await createTeamRun({ canvasId, managerModel, workerModel, runtime: alternate });
       console.log(`runtime switch pass ${pass}/${PASSES}: run created ${switchedRunId} (runtime=${alternate})`);
-      const switched = await assertCollaboration(switchedRunId, { managerModel, workerModel });
+      const switched = await assertCollaboration(switchedRunId, { managerModel, workerModel, canvasId });
       if (switched.failures.length === 0) {
         switchPassed++;
       } else {
@@ -345,9 +352,20 @@ async function main() {
     return;
   }
   const last = results[results.length - 1];
+  if (!runtimeSwitchApplicable) {
+    // 协作与画布发起成立、runtime 切换未达成：如实报 PARTIAL 并点名未达成子项，
+    // 不用 S13_OK 把它盖成绿（判据原文在 .planning/01-CONTEXT.md，不因实现困难改写）。
+    console.log(
+      `S13_PARTIAL runtimeSwitch=not_applicable collaboration=ok canvasInitiation=ok pass=${passed}/${PASSES} ` +
+        `status=${last.run.status} board=${last.board.length} messages=${last.messages.length} parkedWaiters=0 ` +
+        `未达成子项：同一任务可切换 runtime（注册表当前 ${JSON.stringify(runtimes)}）—— 需第二个可解析 runtime key = 新范围`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log(
     `S13_OK pass=${passed}/${PASSES} status=${last.run.status} board=${last.board.length} messages=${last.messages.length} ` +
-      `parkedWaiters=0 runtimeSwitch=${runtimes.length < 2 ? "blocked" : "ok"}`,
+      `parkedWaiters=0 runtimeSwitch=ok`,
   );
 }
 
