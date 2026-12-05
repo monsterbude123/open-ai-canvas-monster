@@ -221,3 +221,178 @@ test("模型调用失败：runtime_error（不是 bridge_error）、不发 settl
     await bridge.close();
   }
 });
+
+// —— 桥驱动执行环（bridge-loop.mjs）的接线验收 ——
+//
+// 上面七条守的是直连路径与投递面；下面三条守「桥齐备就走桥」这条分流，以及桥路径新增
+// 事件（tool_call / tool_result / approval_wait）不得破坏 ReadOutput 的整行解码。
+// 反例：
+//   - 分流仍按 llm 优先 → 用例 8 的 llmCall 会被调用（桥被绕过，计费切面落空）。
+//   - 桥路径把 assistant 消息对象放到顶层 message → 用例 9 失败（Go 侧整行解码失败）。
+//   - 桥路径治理层事件投递失败被吞 → 用例 10 失败（回复送不到却判成功）。
+
+const BRIDGE_ALLOWED_TOP_LEVEL = ["event", "message", "payload", "reason", "approvalId", "toolName", "callId"];
+
+// 路径感知的真 HTTP 回调面：/model /tool /event 分流，responder 决定每个请求的回应。
+async function startRouteBridge(responder) {
+  const calls = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", async () => {
+      const call = {
+        method: req.method,
+        url: req.url,
+        authorization: req.headers.authorization,
+        body: body === "" ? {} : JSON.parse(body),
+      };
+      calls.push(call);
+      const reply = await responder(call, calls);
+      res.writeHead(reply.status ?? 200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply.body ?? {}));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    calls,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+// 一条桥齐备的合法请求：带 model（桥路径的前提）与工具清单。
+function bridgeRequest(bridge, overrides = {}) {
+  return JSON.stringify({
+    runId: "run-1",
+    prompt: "先读取当前画布状态",
+    systemPrompt: "",
+    model: { id: "glm-5", name: "glm-5" },
+    tools: [{ name: "canvas_get_state", description: "读取画布", parameters: { type: "object", properties: {} } }],
+    bridgeURL: bridge.url,
+    bridgeToken: TOKEN,
+    ...overrides,
+  });
+}
+
+// 一个「读画布 → 工具回执 → 最终回答」的桥回调面。
+function canvasBridge() {
+  return startRouteBridge((call, calls) => {
+    if (call.url === "/event") return { body: { ok: true } };
+    if (call.url === "/model") {
+      const step = calls.filter((item) => item.url === "/model").length;
+      return step === 1
+        ? { body: { text: "", toolCalls: [{ id: "call-1", name: "canvas_get_state", arguments: {} }] } }
+        : { body: { text: "画布是空的。", toolCalls: [] } };
+    }
+    return { body: { content: '{"nodes":[]}', isError: false } };
+  });
+}
+
+test("桥齐备：走桥回调环（/model + /tool），不直连 LLM", async () => {
+  const bridge = await canvasBridge();
+  try {
+    let llmCalls = 0;
+    const { host, events, exits } = hostWith({
+      llmCall: async () => {
+        llmCalls += 1;
+        return { content: "直连不该走", usage: null };
+      },
+    });
+    // 同时带 llm：桥在时直连会绕过计费切面与工具治理，必须走桥。
+    await host.handleLine(bridgeRequest(bridge, { llm: LLM }));
+
+    assert.equal(llmCalls, 0, "桥齐备时不得直连 LLM");
+    assert.deepEqual(
+      bridge.calls.filter((call) => call.url !== "/event").map((call) => call.url),
+      ["/model", "/tool", "/model"],
+    );
+    assert.ok(kindsOf(events).includes("tool_call"));
+    assert.ok(kindsOf(events).includes("tool_result"));
+    assert.equal(events.filter((event) => event.event === "settled").length, 1);
+    assert.deepEqual(exits, []);
+    // 治理层事件走桥平铺信封；协议层语义只写 stdout。
+    const posted = bridge.calls.filter((call) => call.url === "/event").map((call) => call.body.type);
+    assert.ok(posted.includes("message_delta"));
+    assert.ok(posted.includes("tool_call"));
+    assert.ok(posted.includes("tool_result"));
+    assert.ok(!posted.includes("settled"), "settled 不得走桥回调");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("桥路径 stdout 契约：顶层 message 只在错误事件出现且必须是字符串", async () => {
+  const normal = await canvasBridge();
+  const paused = await startRouteBridge((call) => {
+    if (call.url === "/event") return { body: { ok: true } };
+    if (call.url === "/model") return { body: { text: "", toolCalls: [{ id: "call-1", name: "canvas_apply_ops", arguments: { ops: [] } }] } };
+    return { body: { pause: true, approvalId: "run-1-1-0", content: "等待审批" } };
+  });
+  const failed = await startRouteBridge((call) => {
+    if (call.url === "/event") return { body: { ok: true } };
+    return { status: 500, body: { error: "model step refused" } };
+  });
+  try {
+    const collected = [];
+    for (const [bridge, label] of [[normal, "正常"], [paused, "暂停"], [failed, "桥失败"]]) {
+      const { host, events } = hostWith();
+      await host.handleLine(bridgeRequest(bridge));
+      collected.push({ label, events });
+    }
+    for (const { label, events } of collected) {
+      for (const event of events) {
+        const topLevel = Object.keys(event);
+        assert.ok(
+          topLevel.every((key) => BRIDGE_ALLOWED_TOP_LEVEL.includes(key)),
+          `${label}: 顶层只允许 ${BRIDGE_ALLOWED_TOP_LEVEL.join(" / ")}，实际 ${JSON.stringify(event)}`,
+        );
+        if ("message" in event) {
+          assert.equal(typeof event.message, "string", `${label}: 顶层 message 必须是字符串: ${JSON.stringify(event)}`);
+          assert.ok(
+            ["runtime_error", "bridge_error"].includes(event.event),
+            `${label}: 顶层 message 只允许出现在错误事件，实际 ${event.event}`,
+          );
+        }
+        for (const key of ["reason", "approvalId", "toolName", "callId"]) {
+          if (key in event) assert.equal(typeof event[key], "string", `${label}: ${key} 必须是字符串`);
+        }
+      }
+    }
+    // 暂停轮：approval_wait 的标量字段在顶层（Go 侧 ReadOutput 直接解），且不发 settled。
+    const pausedEvents = collected[1].events;
+    assert.equal(pausedEvents.filter((event) => event.event === "approval_wait").length, 1);
+    assert.equal(pausedEvents.at(-1).approvalId, "run-1-1-0");
+    assert.equal(pausedEvents.filter((event) => event.event === "settled").length, 0);
+    // 桥失败轮：bridge_error 带字符串 message，不发 settled。
+    const failedEvents = collected[2].events;
+    assert.equal(failedEvents.filter((event) => event.event === "bridge_error").length, 1);
+    assert.equal(failedEvents.filter((event) => event.event === "settled").length, 0);
+  } finally {
+    await normal.close();
+    await paused.close();
+    await failed.close();
+  }
+});
+
+test("桥路径治理层事件投递失败：bridge_error、不发 settled", async () => {
+  const bridge = await startRouteBridge((call) => {
+    if (call.url === "/event") return { status: 500, body: { error: "event sink refused" } };
+    return { body: { text: "你好。", toolCalls: [] } };
+  });
+  try {
+    const { host, events, exits } = hostWith();
+    await host.handleLine(bridgeRequest(bridge));
+
+    const errors = events.filter((event) => event.event === "bridge_error");
+    assert.equal(errors.length, 1, `events: ${JSON.stringify(events)}`);
+    assert.match(errors[0].message, /message_start failed with HTTP 500/);
+    assert.equal(events.filter((event) => event.event === "settled").length, 0);
+    assert.deepEqual(exits, [1]);
+  } finally {
+    await bridge.close();
+  }
+});

@@ -1,9 +1,13 @@
-// Dramagon runtime：stdio + JSONL 协议层 + 最小真实执行环。
+// Dramagon runtime：stdio + JSONL 协议层 + 真实执行环。
 //
-// 请求带 llm 配置（Go 侧从 YINGCE_LLM_* 环境变量注入）时，入口直连 OpenAI 兼容
-// 端点（llm.mjs）执行一轮并回完整事件流；没带 llm 时走 adapter 注册表（默认 dsh，
-// 拉起 CLI 并翻译 NDJSON 事件）。桥回调（/model /tool /event）作为 fallback 不实现，
-// 留后续票。旧 pi 执行进程（agent-runtime.mjs）已退役，本文件是唯一内嵌 runtime 入口。
+// 执行环两条路径，按「桥是否齐备」分流：
+//   桥齐备（bridgeURL + bridgeToken + model.id）→ bridge-loop.mjs 的桥回调环（生产唯一路径）：
+//     模型步 POST /model、工具步 POST /tool，模型流量走 run 上指定的受管渠道，计费与工具
+//     治理都在 Go 侧。
+//   无桥 → 请求带 llm 配置（Go 侧从 YINGCE_LLM_* 环境变量注入）时直连 OpenAI 兼容端点
+//     （llm.mjs）执行一轮并回完整事件流；llm 也没有时走 adapter 注册表（默认 dsh，拉起 CLI
+//     并翻译 NDJSON 事件）。无桥是独立运行形态（e2e / 本地直跑），不是降级。
+// 旧 pi 执行进程（agent-runtime.mjs）已退役，本文件是唯一内嵌 runtime 入口。
 //
 // 请求里两个名字分属两个命名空间，不要混用：
 //   runtime  Go 侧注册表的 key，决定拉起哪个入口文件（dramagon → 本文件）。
@@ -33,6 +37,7 @@ import { pathToFileURL } from "node:url";
 
 import { createRegistry, registerAdapter, resolveAdapter } from "./adapters/registry.mjs";
 import { dshAdapter } from "./adapters/dsh.mjs";
+import { BridgeFailure, modelIdOf, runBridgeLoop } from "./bridge-loop.mjs";
 import { callChatCompletions } from "./llm.mjs";
 
 const DEFAULT_ADAPTER = "dsh";
@@ -71,7 +76,8 @@ function messageOf(error) {
 // BridgeEventError 标记「宿主回调面投递失败」，与模型调用失败分开：
 // 前者发 bridge_error、后者发 runtime_error。两者都让 Go 侧 ReadOutput 判失败，
 // 但诊断语义不同——是回调面断了，还是模型调用断了。
-class BridgeEventError extends Error {}
+// 基类 BridgeFailure 与 bridge-loop.mjs 的桥调用失败共用同一个判据。
+class BridgeEventError extends BridgeFailure {}
 
 // bridgeOf 从请求里解析宿主回调端点（Go 侧 Run 注入 bridgeURL / bridgeToken）。
 // 两个字段要么都缺（没有回调面，治理层事件只写 stdout），要么都是非空字符串；
@@ -170,6 +176,8 @@ export function createRuntimeHost(options = {}) {
   const llmCall = typeof options.llmCall === "function" ? options.llmCall : callChatCompletions;
   // postEvent 是宿主回调面的投递注入点：缺省真发 HTTP，测试可替换成收集器。
   const postEvent = typeof options.postEvent === "function" ? options.postEvent : postBridgeEvent;
+  // maxSteps 是桥执行环的模型步上限（缺省 12）；测试用它驱动「上限用尽」分支。
+  const maxSteps = options.maxSteps;
 
   // 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter、执行位不支持）直接发
   // runtime_error，不经过 adapter 投影——它们不是 runtime 原生事件。
@@ -195,9 +203,7 @@ export function createRuntimeHost(options = {}) {
       fail("Agent runtime request must be a JSON object");
       return;
     }
-    // 真实执行位优先：带 llm 配置的请求由 dramagon 入口直连 OpenAI 兼容端点执行，
-    // 不进 adapter 注册表（dsh 是 CLI 投影面；直连端点是本入口自己的执行能力，
-    // 不是某个 adapter 的）。
+    // 桥与 llm 配置都是协议字段：形状残缺一律响亮失败，不静默当成「没有」。
     let llm;
     let bridge;
     try {
@@ -206,6 +212,11 @@ export function createRuntimeHost(options = {}) {
     } catch (error) {
       fail(messageOf(error));
       return;
+    }
+    if (bridge && modelIdOf(request) !== "") {
+      // 桥齐备就走桥回调环（生产唯一路径）：模型步与工具步都经 /model /tool，模型流量
+      // 落在 run 上指定的受管渠道。带 llm 也不走直连——桥在时直连会绕过计费切面与工具治理。
+      return runBridgeLoop(request, { writeEvent, postEvent, bridge, exit, maxSteps });
     }
     if (llm) {
       return runLLMTurn(request, llm, { writeEvent, llmCall, exit, bridge, postEvent });

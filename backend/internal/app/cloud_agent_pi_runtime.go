@@ -22,6 +22,10 @@ type cloudAgentPiProcessRequest = agentruntime.ProcessRequest
 // llmConfigFromEnv 读取直连 OpenAI 兼容端点的最小配置。三项全非空才注入；
 // 任一缺失返回 nil，runtime 侧 llm 缺失时 dsh / 骨架按既有语义走。
 // 只在拉起 runtime 前的内存里存在，不落盘、不写日志。
+//
+// 这不是生产路径：桥齐备（bridgeURL + bridgeToken + model.id）时 runtime 走桥回调环
+// （/model + /tool），模型流量落在 run 上指定的受管渠道，计费与工具治理都在服务端。
+// 本函数只服务「无桥的独立运行形态」（e2e / 本地直跑），那种形态本来就没有计费切面。
 func llmConfigFromEnv() *agentruntime.LLMConfig {
 	baseURL := strings.TrimSpace(os.Getenv("YINGCE_LLM_BASE_URL"))
 	apiKey := strings.TrimSpace(os.Getenv("YINGCE_LLM_API_KEY"))
