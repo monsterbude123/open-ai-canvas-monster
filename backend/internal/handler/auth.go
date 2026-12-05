@@ -19,6 +19,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// bindEmailCodeRequest 解析邮箱验证码请求体并做 IP 维度限流：
+// 限制请求体大小、绑定 {email}、按策略对 IP 限流。
+//
+// ipRateLimitKeyPrefix 区分两条路由的限流键（email-code: / password-reset-code-ip:）。
+// 账号维度限流与业务调用由调用方各自完成——两条路由的账号限流键与限额不同。
+// 返回 policy 供调用方的账号维度限流复用，避免二次读取策略。
+func bindEmailCodeRequest(c *gin.Context, svc *service.Service, ipRateLimitKeyPrefix string) (string, service.RuntimePolicySetting, bool) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return "", service.RuntimePolicySetting{}, false
+	}
+	policy, available := loadRuntimePolicy(c, svc)
+	if !available || !enforceRateLimit(c, ipRateLimitKeyPrefix+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		return "", policy, false
+	}
+	return req.Email, policy, true
+}
+
 func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 	registerChannelOrderRoutes(r, svc)
 	registerNotificationRoutes(r, svc)
@@ -54,44 +76,28 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"user": result.User})
 	})
 	r.POST("/auth/email-code", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-		var req struct {
-			Email string `json:"email"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+		email, _, proceed := bindEmailCodeRequest(c, svc, "email-code:")
+		if !proceed {
 			return
 		}
-		policy, available := loadRuntimePolicy(c, svc)
-		if !available || !enforceRateLimit(c, "email-code:"+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(email), 10, time.Hour) {
 			return
 		}
-		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(req.Email), 10, time.Hour) {
-			return
-		}
-		if err := svc.SendRegistrationEmailCode(req.Email); err != nil {
+		if err := svc.SendRegistrationEmailCode(email); err != nil {
 			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"sent": true})
 	})
 	r.POST("/auth/password-reset-code", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-		var req struct {
-			Email string `json:"email"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+		email, policy, proceed := bindEmailCodeRequest(c, svc, "password-reset-code-ip:")
+		if !proceed {
 			return
 		}
-		policy, available := loadRuntimePolicy(c, svc)
-		if !available || !enforceRateLimit(c, "password-reset-code-ip:"+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(email), policy.Request.EmailCodePerHour, time.Hour) {
 			return
 		}
-		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(req.Email), policy.Request.EmailCodePerHour, time.Hour) {
-			return
-		}
-		if err := svc.SendPasswordResetEmailCode(req.Email); err != nil {
+		if err := svc.SendPasswordResetEmailCode(email); err != nil {
 			failService(c, err)
 			return
 		}

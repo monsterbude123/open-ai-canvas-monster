@@ -3,28 +3,10 @@ import { create } from "zustand";
 import { DEFAULT_DRAWING_ENGINE, type CanvasDrawingEngineSetting } from "@/lib/canvas/canvas-drawing-engine";
 import { defaultWidgetAvailability, type WidgetAvailability, type PartialWidgetAvailability } from "@/lib/widget-registry";
 import type { PublicUserGroup } from "@/services/api/user-groups";
+// LocalUser 的权威定义在 API 层（@/services/api/auth），这里只做类型再导出，避免两处定义漂移。
+import type { LocalUser } from "@/services/api/auth";
 
-export type LocalUser = {
-    id: string;
-    username: string;
-    email?: string;
-    phone?: string;
-    emailVerifiedAt?: string;
-    phoneVerifiedAt?: string;
-    displayName: string;
-    avatarUrl?: string;
-    avatarMode?: "custom" | "default" | "";
-    avatarPreset?: string;
-    identityProvider?: string;
-    identityId?: string;
-    identityUsername?: string;
-    role: "admin" | "user";
-    status: "active" | "disabled";
-    userGroup?: string;
-    lastLoginAt?: string;
-    createdAt?: string;
-    updatedAt?: string;
-};
+export type { LocalUser };
 
 export type RuntimeLimits = {
     activeTaskLimit: number;
