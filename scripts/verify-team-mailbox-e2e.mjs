@@ -6,8 +6,11 @@
 //   ③ 所有 mailbox waiter 都已退出（parkedWaiters == 0）。
 //
 // 另外核对「同一任务可切换 runtime」子判据：注册表只有 dramagon 一个可解析 runtime key 时
-// 打印 S13_RUNTIME_SWITCH_BLOCKED（前置是注册表登记第二个 key），绝不用「同一 runtime 换
-// adapter」冒充；登记了第二个 key 时脚本才会真跑一次切换并打印 S13_RUNTIME_SWITCH_OK。
+// 打印 S13_RUNTIME_SWITCH_BLOCKED（前置是登记第二个 key），绝不用「同一 runtime 换
+// adapter」冒充；登记了第二个 key 时脚本才会真跑切换并打印 S13_RUNTIME_SWITCH_OK。
+//
+// 稳定性口径：判据必须连跑 PASSES=3 次全过才算成立（一次通过不算判据——协作链路里
+// 成员提示词来自模型输出，单次成败可能只是碰巧）。每轮各起一次全新的团队 run。
 //
 // 环境门：TEAM_E2E=1 才真跑（需要已启动的后端 + 受管渠道上至少两个可用模型）；缺省打印
 // SKIP 并以 0 退出——没有环境的机器上它不是失败。
@@ -20,10 +23,10 @@
 //   TEAM_E2E_MANAGER_MODEL   manager 模型（缺省取渠道第一个可用模型）
 //   TEAM_E2E_WORKER_MODEL    worker 模型（缺省取渠道里与 manager 不同的第一个模型）
 //   TEAM_E2E_CANVAS_ID       指定画布（缺省取账号下第一个画布）
-//   TEAM_E2E_TIMEOUT_MS      轮询上限（默认 600000）
+//   TEAM_E2E_TIMEOUT_MS      单轮轮询上限（默认 600000）
 //
-// 输出：末行 S13_OK / S13_FAIL / SKIP（外加一行 S13_RUNTIME_SWITCH_BLOCKED 或
-// S13_RUNTIME_SWITCH_OK）。S13_FAIL 以非零退出。
+// 输出：末行 S13_OK pass=3/3 / S13_FAIL pass=N/3 / SKIP（外加一行
+// S13_RUNTIME_SWITCH_BLOCKED 或 S13_RUNTIME_SWITCH_OK）。S13_FAIL 以非零退出。
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -34,6 +37,7 @@ const USERNAME = process.env.TEAM_E2E_USERNAME || "verifyadmin";
 const PASSWORD = process.env.TEAM_E2E_PASSWORD || "Verify#2026";
 const CHANNEL_ID = process.env.TEAM_E2E_CHANNEL_ID || "CHANNEL_000001";
 const TIMEOUT_MS = Number(process.env.TEAM_E2E_TIMEOUT_MS || 600_000);
+const PASSES = 3;
 const PROMPT = "把「今天适合写一个短剧开场」扩写成两句话";
 const TERMINAL = new Set(["completed", "failed", "cancelled", "rejected"]);
 const REGISTRY_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "backend", "internal", "agent", "runtime", "runtime.go");
@@ -289,42 +293,60 @@ async function main() {
   }
   console.log(`canvas: ${canvasId}`);
 
-  const runId = await createTeamRun({ canvasId, managerModel, workerModel });
-  console.log(`team run created: ${runId}`);
-  const result = await assertCollaboration(runId, { managerModel, workerModel });
-  console.log(`run status: ${result.run.status} events: ${result.events.length}`);
-  console.log(`event types: ${JSON.stringify(Object.fromEntries([...new Set(result.events.map((event) => event.type))].map((type) => [type, eventsOf(result.events, type).length])))}`);
-  console.log(`board: ${JSON.stringify(result.board)}`);
-  console.log(`message kinds: ${JSON.stringify(Object.fromEntries(result.kinds))}`);
+  // 判据连跑 PASSES 轮：每轮起一次全新的团队 run，全过才算成立。
+  const results = [];
+  for (let pass = 1; pass <= PASSES; pass++) {
+    const runId = await createTeamRun({ canvasId, managerModel, workerModel });
+    console.log(`pass ${pass}/${PASSES}: team run created: ${runId}`);
+    const result = await assertCollaboration(runId, { managerModel, workerModel });
+    results.push(result);
+    console.log(`pass ${pass}/${PASSES}: status=${result.run.status} events=${result.events.length}`);
+    console.log(`pass ${pass}/${PASSES}: event types=${JSON.stringify(Object.fromEntries([...new Set(result.events.map((event) => event.type))].map((type) => [type, eventsOf(result.events, type).length])))}`);
+    console.log(`pass ${pass}/${PASSES}: board=${JSON.stringify(result.board)}`);
+    console.log(`pass ${pass}/${PASSES}: message kinds=${JSON.stringify(Object.fromEntries(result.kinds))}`);
+    if (result.failures.length > 0) {
+      console.log(`pass ${pass}/${PASSES}: failures=${result.failures.join("；")}`);
+    }
+  }
+  const passed = results.filter((item) => item.failures.length === 0).length;
 
   // 「同一任务可切换 runtime」子判据：注册表只有 1 个可解析 key 时标 blocked，不冒充。
   const runtimes = registeredRuntimes();
-  let switchLine = "";
   if (runtimes.length < 2) {
-    switchLine = `S13_RUNTIME_SWITCH_BLOCKED 注册表只有 ${runtimes.length} 个可解析 runtime key（${JSON.stringify(runtimes)}）；` +
-      "前置是登记第二个 key，不得用同一 runtime 换 adapter 冒充";
-    console.log(switchLine);
+    console.log(
+      `S13_RUNTIME_SWITCH_BLOCKED 注册表只有 ${runtimes.length} 个可解析 runtime key（${JSON.stringify(runtimes)}）；` +
+        "前置是登记第二个 key，不得用同一 runtime 换 adapter 冒充",
+    );
   } else {
     const alternate = runtimes.find((name) => name !== "dramagon") ?? runtimes[0];
-    const switchedRunId = await createTeamRun({ canvasId, managerModel, workerModel, runtime: alternate });
-    console.log(`runtime switch run created: ${switchedRunId} (runtime=${alternate})`);
-    const switched = await assertCollaboration(switchedRunId, { managerModel, workerModel });
-    if (switched.failures.length > 0) {
-      console.log(`S13_FAIL runtime 切换（${alternate}）未跑通：${switched.failures.join("；")}`);
+    let switchPassed = 0;
+    for (let pass = 1; pass <= PASSES; pass++) {
+      const switchedRunId = await createTeamRun({ canvasId, managerModel, workerModel, runtime: alternate });
+      console.log(`runtime switch pass ${pass}/${PASSES}: run created ${switchedRunId} (runtime=${alternate})`);
+      const switched = await assertCollaboration(switchedRunId, { managerModel, workerModel });
+      if (switched.failures.length === 0) {
+        switchPassed++;
+      } else {
+        console.log(`runtime switch pass ${pass}/${PASSES}: failures=${switched.failures.join("；")}`);
+      }
+    }
+    if (switchPassed !== PASSES) {
+      console.log(`S13_FAIL runtime 切换（${alternate}）未稳定跑通：pass=${switchPassed}/${PASSES}`);
       process.exitCode = 1;
       return;
     }
-    switchLine = `S13_RUNTIME_SWITCH_OK runtime=${alternate} run=${switchedRunId}`;
-    console.log(switchLine);
+    console.log(`S13_RUNTIME_SWITCH_OK runtime=${alternate} pass=${switchPassed}/${PASSES}`);
   }
 
-  if (result.failures.length > 0) {
-    console.log(`S13_FAIL ${result.failures.join("；")}`);
+  if (passed !== PASSES) {
+    const firstFailed = results.find((item) => item.failures.length > 0);
+    console.log(`S13_FAIL pass=${passed}/${PASSES} ${firstFailed.failures.join("；")}`);
     process.exitCode = 1;
     return;
   }
+  const last = results[results.length - 1];
   console.log(
-    `S13_OK run=${runId} status=${result.run.status} board=${result.board.length} messages=${result.messages.length} ` +
+    `S13_OK pass=${passed}/${PASSES} status=${last.run.status} board=${last.board.length} messages=${last.messages.length} ` +
       `parkedWaiters=0 runtimeSwitch=${runtimes.length < 2 ? "blocked" : "ok"}`,
   );
 }
