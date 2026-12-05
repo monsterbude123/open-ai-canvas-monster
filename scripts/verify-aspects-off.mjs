@@ -9,9 +9,18 @@
 //   同一 IP 连续错误登录在限流开启时会返回 429；探测到 429 说明后端没按要求启动，
 //   打印 SKIP（环境不满足，不是失败）。
 //
-// 「无扣费」的口径：切面关掉不得留下悬空预扣——探测结束后钱包的 reservedMicrocredits 必须归零；
-// 创建后立即取消的任务不得产生净扣费（可用余额前后一致）。Agent 模型步与系统渠道代理
-// 本身是真实模型调用，按渠道定价正常计费，不在「无扣费」断言内。
+// 「无扣费」的口径（只断言探测自身产生了什么，全部是增量，不是绝对值）：
+//   ① 探测前后 reservedMicrocredits 不得增加；
+//   ② 探测自己创建并取消的那个任务，其订单必须已释放——账本里出现对应 refund 流水；
+//   ③ 探测期间不得新增 uncertain 订单。
+//
+// 为什么不断言「reservedMicrocredits == 0」：uncertain 订单是计费切面 MarkBillingUncertain
+// 按设计保留的「费用状态待核对」的钱（等人工核对），既不是泄漏，也不会被本判据的探测产生。
+// 绝对值会把既存的待核对订单误判成失败——独立复验已证实：探测自身新增的 reserve 为 0，
+// 而账号上原本就有 2 笔 uncertain 订单各 1000 微积分。断言必须指向「探测新增了什么」。
+//
+// Agent 模型步与系统渠道代理本身是真实模型调用，按渠道定价正常计费（settle），
+// 不在「无扣费」断言内；它们只要不留下悬空预扣、不新增 uncertain 订单即可。
 //
 // 环境变量：
 //   ASPECTS_E2E_BASE_URL   后端地址（默认 http://127.0.0.1:8080）
@@ -104,6 +113,29 @@ async function wallet() {
   };
 }
 
+// ledgerRefundExists 判断账本里是否已有该订单的释放流水（refund / release）。
+async function ledgerRefundExists(orderId) {
+  if (!orderId) return false;
+  for (const type of ["refund", "release"]) {
+    const { data } = await api(`/api/wallet?type=${type}&page=1&limit=100`);
+    const entries = data?.entries ?? [];
+    if (entries.some((entry) => entry?.billingOrderId === orderId)) return true;
+  }
+  return false;
+}
+
+// billingOrders 读管理端订单列表（按状态过滤，分页读全前若干页）。
+async function billingOrders(status) {
+  const items = [];
+  for (let page = 1; page <= 5; page += 1) {
+    const { data } = await api(`/api/admin/billing-orders?status=${status}&page=${page}&limit=100`);
+    const orders = data?.orders ?? [];
+    items.push(...orders);
+    if (orders.length < 100) break;
+  }
+  return items;
+}
+
 // probeRateLimitOff 用连续错误登录探测限流切面是否已关掉：关掉时不会返回 429。
 async function probeRateLimitOff() {
   const attempts = 12;
@@ -140,8 +172,19 @@ async function main() {
 
   const failures = [];
 
-  // 路径一：创建任务（创建后立即取消，断言不产生净扣费）。
-  const beforeTask = await wallet();
+  // 基线：探测开始前的预扣与既存 uncertain 订单。断言全部是「探测新增了什么」的增量，
+  // 不用绝对值——既存 uncertain 订单是 MarkBillingUncertain 按设计保留的待核对金额。
+  const beforeWallet = await wallet();
+  const beforeUncertainIds = new Set((await billingOrders("uncertain")).map((order) => order.id));
+  console.log(
+    `baseline: reserved=${beforeWallet.reserved} available=${beforeWallet.available} uncertainOrders=${beforeUncertainIds.size}`,
+  );
+
+  // 路径一：创建任务（创建后立即取消；订单是否释放由末尾的账本/订单状态断言判定）。
+  //
+  // 这里刻意不比较「创建前后的可用余额」：取消被拒（第三方请求已提交）时退款是异步落账的，
+  // 紧接着读钱包会读到退款前的中间态，断言会误报。订单释放以末尾的账本 refund 流水 +
+  // 订单状态为准。
   const created = await api("/api/tasks", {
     method: "POST",
     body: {
@@ -154,8 +197,9 @@ async function main() {
     },
   });
   const taskId = created.data?.id;
+  const taskOrderId = created.data?.billingOrderId ?? "";
   if (!taskId) failures.push("创建任务没有返回任务 ID");
-  console.log(`task created: ${taskId}`);
+  console.log(`task created: ${taskId} order=${taskOrderId || "(none)"}`);
   if (taskId) {
     const cancelled = await api(`/api/tasks/${taskId}/cancel`, { method: "POST", allowStatus: [400] });
     if (cancelled.status === 400) {
@@ -163,13 +207,6 @@ async function main() {
     } else {
       console.log("task cancelled");
     }
-  }
-  const afterTask = await wallet();
-  if (afterTask.reserved !== 0) {
-    failures.push(`创建任务后仍有悬空预扣：reservedMicrocredits=${afterTask.reserved}`);
-  }
-  if (taskId && afterTask.available !== beforeTask.available) {
-    failures.push(`创建并取消任务产生了净扣费：${beforeTask.available} → ${afterTask.available}`);
   }
 
   // 路径二：Agent 模型步（真实模型调用，必须收尾成功并产出助手文本）。
@@ -214,11 +251,30 @@ async function main() {
   if (proxy.status !== 200) failures.push(`系统渠道代理返回 HTTP ${proxy.status}`);
   if (String(proxyContent).trim() === "") failures.push("系统渠道代理没有返回助手内容");
 
-  // 无悬空预扣：三条路径结束后钱包不得留有预扣。
-  const finalWallet = await wallet();
-  console.log(`wallet: available=${finalWallet.available} reserved=${finalWallet.reserved}`);
-  if (finalWallet.reserved !== 0) {
-    failures.push(`探测结束后仍有悬空预扣：reservedMicrocredits=${finalWallet.reserved}`);
+  // 增量断言：只看探测自身产生了什么（绝对值 reserved == 0 不作为判据，见文件头说明）。
+  const afterWallet = await wallet();
+  const afterUncertain = await billingOrders("uncertain");
+  const newUncertain = afterUncertain.filter((order) => !beforeUncertainIds.has(order.id));
+  const probeOrder = (await billingOrders("all")).find((order) => order.id === taskOrderId);
+  const probeOrderStatus = taskOrderId === "" ? "(no-order)" : (probeOrder?.status ?? "(missing)");
+  const orderReleased =
+    taskOrderId === "" ? true : (await ledgerRefundExists(taskOrderId)) && probeOrderStatus === "refunded";
+  console.log(
+    `wallet: reserved ${beforeWallet.reserved} → ${afterWallet.reserved}（available ${beforeWallet.available} → ${afterWallet.available}）`,
+  );
+  console.log(
+    `assertions: reservedNotIncreased=${afterWallet.reserved <= beforeWallet.reserved} probeOrderReleased=${orderReleased}(status=${probeOrderStatus}) newUncertainOrders=${newUncertain.length}`,
+  );
+  if (afterWallet.reserved > beforeWallet.reserved) {
+    failures.push(`探测新增了预扣：reservedMicrocredits ${beforeWallet.reserved} → ${afterWallet.reserved}`);
+  }
+  if (!orderReleased) {
+    failures.push(
+      `探测自己创建的任务订单没有释放（账本 refund 流水或订单状态不成立）：order=${taskOrderId} status=${probeOrderStatus}`,
+    );
+  }
+  if (newUncertain.length > 0) {
+    failures.push(`探测新增了 ${newUncertain.length} 笔 uncertain 订单：${newUncertain.map((order) => order.id).join(",")}`);
   }
 
   if (failures.length > 0) {
@@ -227,7 +283,7 @@ async function main() {
     return;
   }
   console.log(
-    `ASPECTS_OFF_OK task=${taskId} run=${run.id} runStatus=${detail.run.status} assistantTexts=${assistantTexts.length} reserved=${finalWallet.reserved}`,
+    `ASPECTS_OFF_OK task=${taskId} run=${run.id} runStatus=${detail.run.status} assistantTexts=${assistantTexts.length} reservedBefore=${beforeWallet.reserved} reservedAfter=${afterWallet.reserved} probeOrderReleased=${orderReleased} probeOrderStatus=${probeOrderStatus} newUncertainOrders=${newUncertain.length}`,
   );
 }
 
