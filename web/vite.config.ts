@@ -26,6 +26,9 @@ export default defineConfig({
         "import.meta.env.VITE_BUILD_TIME": JSON.stringify(buildTime),
         // 部署档位模块开关：注入字面量而不是运行时读取，被关域的 import() 才是死分支，
         // 摇树能连同 chunk 一起删掉（生成器见 backend/cmd/deploy-profile）。
+        // 消费现状：DRAMA/ECOMMERCE/WORKBENCH 已 gate import 站点与路由；
+        // TEAMS/TRAFFIC/ARK/POSELIB/INSPIRATION 的前端入口目前由运行期功能开关控制
+        // （两层并存），这五个常量是生成器契约的一部分，供这些域后续做构建期 gate 时使用。
         __M_DRAMA__: JSON.stringify(deployModules.drama),
         __M_ECOMMERCE__: JSON.stringify(deployModules.ecommerce),
         __M_TEAMS__: JSON.stringify(deployModules.teams),

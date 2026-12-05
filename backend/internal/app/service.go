@@ -227,15 +227,30 @@ func (s *Service) hooksRegistry() *hooks.Registry {
 	return s.defaultHooks()
 }
 
-// defaultHooks 装配四个非叶子域（短剧 / 方舟 / 电商 / 团队）与站点流量叶子域的钩子实现。
+// defaultHooks 装配非叶子域（短剧 / 方舟 / 电商 / 团队）与站点流量叶子域的钩子实现。
+//
+// 每个域按部署档位门控（REQ-11：档位关闭 = 不装配）：关闭域的字段保持 nil，
+// Registry 的 For 方法对其返回 Noop——钩子体不执行，站点流量的常驻清理循环不启动。
+// 当前仓库签入的档位是 full（八域全开），full 构建下行为与逐域判断之前完全一致；
+// personal 构建下被关域的钩子不再注册。
 func (s *Service) defaultHooks() *hooks.Registry {
-	return &hooks.Registry{
-		AfterTask:   dramaAfterTaskHook{svc: s},
-		Portrait:    arkPortraitHook{svc: s},
-		Workbench:   ecommerceWorkbenchHook{svc: s},
-		Team:        teamAuthorizerHook{svc: s},
-		SiteTraffic: siteTrafficCleanerHook{svc: s},
+	registry := &hooks.Registry{}
+	if ModuleEnabled("drama") {
+		registry.AfterTask = dramaAfterTaskHook{svc: s}
 	}
+	if ModuleEnabled("ark") {
+		registry.Portrait = arkPortraitHook{svc: s}
+	}
+	if ModuleEnabled("ecommerce") {
+		registry.Workbench = ecommerceWorkbenchHook{svc: s}
+	}
+	if ModuleEnabled("teams") {
+		registry.Team = teamAuthorizerHook{svc: s}
+	}
+	if ModuleEnabled("traffic") {
+		registry.SiteTraffic = siteTrafficCleanerHook{svc: s}
+	}
+	return registry
 }
 
 // SetAuthProvider 供测试与受控嵌入方整体替换认证实现。

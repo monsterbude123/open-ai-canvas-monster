@@ -16,21 +16,16 @@
 // Go 侧消费方：backend/internal/agent/runtime/runtime.go 的 ReadOutput。
 
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
 import { CONTRACT_VERSION, createRegistry, registerAdapter, resolveAdapter } from "./adapters/registry.mjs";
 import { dshAdapter } from "./adapters/dsh.mjs";
 
 const DEFAULT_ADAPTER = "pi";
 
+// stdout 事件写出（宿主默认面；测试经 createRuntimeHost 注入收集器，不污染真实 stdout）。
 function emit(event, payload = {}) {
   process.stdout.write(`${JSON.stringify({ event, ...payload })}\n`);
-}
-
-// 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter）直接发 runtime_error，
-// 不经过 adapter 投影——它们不是 runtime 原生事件。
-function fail(message) {
-  emit("runtime_error", { message });
-  process.exitCode = 1;
 }
 
 function messageOf(error) {
@@ -113,55 +108,83 @@ const piAdapter = {
 registerAdapter(registry, piAdapter);
 registerAdapter(registry, dshAdapter);
 
-function emitProjected(projected) {
-  const { event, ...payload } = projected;
-  emit(event, payload);
-}
+// createRuntimeHost 组装骨架的行协议分发面（照 mcp-server.mjs 的 createMcpServer 模式）：
+// registry / emit / exit 可注入，测试用自建注册表与收集器驱动同一段分发逻辑，
+// 不起子进程、不写真实 stdout；缺省参数就是进程形态。
+export function createRuntimeHost(options = {}) {
+  const adapters = options.registry ?? registry;
+  const writeEvent = options.emit ?? emit;
+  const exit = options.exit ?? ((code) => {
+    process.exitCode = code;
+  });
 
-function handleLine(line) {
-  let request;
-  try {
-    request = JSON.parse(line);
-  } catch (error) {
-    fail(`Agent runtime request is not valid JSON: ${messageOf(error)}`);
-    return;
+  // 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter、执行位不支持）直接发
+  // runtime_error，不经过 adapter 投影——它们不是 runtime 原生事件。
+  function fail(message) {
+    writeEvent("runtime_error", { message });
+    exit(1);
   }
-  if (!request || typeof request !== "object" || Array.isArray(request)) {
-    fail("Agent runtime request must be a JSON object");
-    return;
+
+  function emitProjected(projected) {
+    const { event, ...payload } = projected;
+    writeEvent(event, payload);
   }
-  if (request.adapter !== undefined && typeof request.adapter !== "string") {
-    fail("Agent runtime request field adapter must be a string");
-    return;
+
+  function handleLine(line) {
+    let request;
+    try {
+      request = JSON.parse(line);
+    } catch (error) {
+      fail(`Agent runtime request is not valid JSON: ${messageOf(error)}`);
+      return;
+    }
+    if (!request || typeof request !== "object" || Array.isArray(request)) {
+      fail("Agent runtime request must be a JSON object");
+      return;
+    }
+    if (request.adapter !== undefined && typeof request.adapter !== "string") {
+      fail("Agent runtime request field adapter must be a string");
+      return;
+    }
+    const name = typeof request.adapter === "string" && request.adapter.trim() !== ""
+      ? request.adapter.trim()
+      : DEFAULT_ADAPTER;
+    let adapter;
+    try {
+      adapter = resolveAdapter(adapters, name);
+    } catch {
+      fail(`unknown Agent runtime adapter: ${name}`);
+      return;
+    }
+    // 执行位守门：registry 只允许 local | container，但本宿主只实现了 local。
+    // 声明 container 的 adapter 在这里响亮失败，绝不静默降级成 local 直跑——
+    // 静默降级会让「起容器入内执行」的声明变成宿主内直跑，隔离边界被无声撕掉。
+    if (adapter.execution === "container") {
+      fail(`Agent runtime adapter ${name}: execution "container" is declared but this runtime host only supports "local"`);
+      return;
+    }
+    if (typeof adapter.run !== "function") {
+      fail(`Agent runtime adapter ${name} is declared but not implemented`);
+      return;
+    }
+    // run 的两种形态（见 adapters/registry.mjs）：返回 Promise 的 adapter 自己投影并通过
+    // emit 写出契约事件；返回原生事件序列的由宿主逐条 project 后写出。
+    const result = adapter.run(request, emitProjected);
+    if (result && typeof result.then === "function") {
+      return result;
+    }
+    for (const raw of result) {
+      const projected = adapter.project(raw);
+      if (projected) emitProjected(projected);
+    }
+    return undefined;
   }
-  const name = typeof request.adapter === "string" && request.adapter.trim() !== ""
-    ? request.adapter.trim()
-    : DEFAULT_ADAPTER;
-  let adapter;
-  try {
-    adapter = resolveAdapter(registry, name);
-  } catch {
-    fail(`unknown Agent runtime adapter: ${name}`);
-    return;
-  }
-  if (typeof adapter.run !== "function") {
-    fail(`Agent runtime adapter ${name} is declared but not implemented`);
-    return;
-  }
-  // run 的两种形态（见 adapters/registry.mjs）：返回 Promise 的 adapter 自己投影并通过
-  // emit 写出契约事件；返回原生事件序列的由宿主逐条 project 后写出。
-  const result = adapter.run(request, emitProjected);
-  if (result && typeof result.then === "function") {
-    return result;
-  }
-  for (const raw of result) {
-    const projected = adapter.project(raw);
-    if (projected) emitProjected(projected);
-  }
-  return undefined;
+
+  return { handleLine };
 }
 
 async function main() {
+  const { handleLine } = createRuntimeHost();
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of lines) {
     if (line.trim() === "") continue;
@@ -169,6 +192,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  fail(messageOf(error));
-});
+// 直接执行才读 stdin；被测试 import 时保持无副作用（判定照 mcp-server.mjs）。
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    emit("runtime_error", { message: messageOf(error) });
+    process.exitCode = 1;
+  });
+}

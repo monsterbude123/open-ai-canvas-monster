@@ -12,6 +12,11 @@ package dramagon
 // 共享任务板：宿主侧权威快照（Board），每次变更同时以 KindBoardUpdated 广播经
 // mailbox 同步给所有订阅者，成员用 DecodeTask 从消息里还原任务状态。第一版不做 DSH
 // ctx.agentTeams 深集成（票面：mailbox 已满足场景内协作，深集成在 deferred）。
+//
+// 生产入口说明：本包按 CONTEXT deferred 交付「mailbox 编排能力」（团队模式 UI 与
+// 生产触发点在 deferred 清单）——当前仓库内没有直接调用 Team 的 HTTP 入口或 run 链路，
+// 这是有意的范围裁定，不是遗漏。后续接线点：任务级 RunConfig 扩展团队字段，或独立的
+// 编排 handler；接线时成员执行链路需同时接通（成员执行需 adapter 实例，见 Member.Adapter）。
 
 import (
 	"context"

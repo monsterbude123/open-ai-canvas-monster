@@ -66,7 +66,6 @@ type CanvasNodeContextMenuProps = {
     onUpload: () => void;
     onOpenAssets: () => void;
     onOpenProjectCharacters: () => void;
-    onOpenPoseLibrary?: () => void;
     onUndo: () => void;
     onRedo: () => void;
     onPaste: () => void;
@@ -116,7 +115,6 @@ export function CanvasNodeContextMenu({
     onUpload,
     onOpenAssets,
     onOpenProjectCharacters,
-    onOpenPoseLibrary,
     onUndo,
     onRedo,
     onPaste,
@@ -385,7 +383,6 @@ export function CanvasNodeContextMenu({
                         onUpload={() => runAction(onUpload)}
                         onOpenAssets={() => runAction(onOpenAssets)}
                         onOpenProjectCharacters={() => runAction(onOpenProjectCharacters)}
-                        onOpenPoseLibrary={onOpenPoseLibrary ? () => runAction(onOpenPoseLibrary) : undefined}
                     />
                 ) : null}
             </AnimatePresence>
@@ -404,7 +401,6 @@ function AddNodeContextMenu({
     onUpload,
     onOpenAssets,
     onOpenProjectCharacters,
-    onOpenPoseLibrary,
 }: {
     parentPosition: { left: number; top: number };
     workspaceMode: CanvasWorkspaceMode;
@@ -416,7 +412,6 @@ function AddNodeContextMenu({
     onUpload: () => void;
     onOpenAssets: () => void;
     onOpenProjectCharacters: () => void;
-    onOpenPoseLibrary?: () => void;
 }) {
     const theme = canvasThemes[useActiveTheme()];
     const installations = usePluginStore((state) => state.installations);
@@ -442,7 +437,6 @@ function AddNodeContextMenu({
             onUpload,
             onOpenMyAssets: onOpenAssets,
             onOpenProjectCharacters,
-            onOpenPoseLibrary,
         },
     };
     const commands: CanvasCreateCommand[] = resolveAddNodeMenuCommands(createContext).map((command) => ({

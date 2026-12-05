@@ -420,3 +420,31 @@ func moduleHasGuard(guards []string, key string) bool {
 	}
 	return false
 }
+
+// 反向钩子装配与档位联动（REQ-11）：档位关闭的域，defaultHooks 不注册其钩子实现，
+// Registry 字段保持 nil——钩子体不执行，站点流量的常驻清理循环不启动。
+// 反例：若装配改回无条件注册，本用例会在关闭态下读到非 nil 字段而失败。
+func TestModuleAssemblyHooksFollowModuleFlags(t *testing.T) {
+	original := EnabledModules
+	setAll := func(enabled bool) {
+		next := make(map[string]bool, len(moduleContractKeys))
+		for _, key := range moduleContractKeys {
+			next[key] = enabled
+		}
+		EnabledModules = next
+	}
+	setAll(false)
+	defer func() { EnabledModules = original }()
+
+	svc := &Service{}
+	registry := svc.defaultHooks()
+	if registry.AfterTask != nil || registry.Portrait != nil || registry.Workbench != nil || registry.Team != nil || registry.SiteTraffic != nil {
+		t.Fatalf("全部域关闭时钩子必须保持 nil（关闭态走 Noop），got %+v", *registry)
+	}
+
+	setAll(true)
+	registry = svc.defaultHooks()
+	if registry.AfterTask == nil || registry.Portrait == nil || registry.Workbench == nil || registry.Team == nil || registry.SiteTraffic == nil {
+		t.Fatalf("全部域开启时钩子必须全部注册，got %+v", *registry)
+	}
+}

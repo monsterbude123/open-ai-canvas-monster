@@ -14,6 +14,9 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createRuntimeHost } from "./runtime.mjs";
+import { createRegistry, registerAdapter } from "./adapters/registry.mjs";
+
 const runtimePath = join(dirname(fileURLToPath(import.meta.url)), "runtime.mjs");
 
 // 喂若干行 JSONL 给骨架，收集 stdout 的 JSONL 事件。
@@ -149,4 +152,41 @@ test("缺 settled 的应答必然让 Go 侧判失败", async () => {
     assert.equal(eventsOfKind(events, "settled").length, 0, `line: ${line}`);
     assert.ok(eventsOfKind(events, "runtime_error").length > 0, `line: ${line}`);
   }
+});
+
+// G-01-6：骨架必须对 container 执行位响亮报错。registry 接受 container 声明
+//（起容器入内执行是 ContainerDriver 的事），但宿主只实现了 local——若这里静默
+// 按 local 跑，声明就变成了无声撕掉隔离边界。用进程内 createRuntimeHost 驱动
+// 同一段分发逻辑（自建注册表才能登记 container adapter；内置 pi/dsh 都是 local）。
+test("container 执行位经骨架运行响亮报 runtime_error，不静默按 local 跑", async () => {
+  const registry = createRegistry();
+  let ran = false;
+  registerAdapter(registry, {
+    name: "boxed",
+    contractVersion: 1,
+    execution: "container",
+    capabilities: ["events", "run"],
+    project: () => null,
+    run: () => {
+      ran = true;
+      return [];
+    },
+  });
+  const events = [];
+  const host = createRuntimeHost({
+    registry,
+    emit: (event, payload = {}) => events.push({ event, ...payload }),
+    exit: () => {},
+  });
+
+  await host.handleLine(processRequest({ adapter: "boxed" }));
+
+  const errors = eventsOfKind(events, "runtime_error");
+  assert.equal(errors.length, 1, `events: ${JSON.stringify(events)}`);
+  assert.match(
+    errors[0].message,
+    /execution "container" is declared but this runtime host only supports "local"/,
+  );
+  assert.equal(ran, false, "container 声明不得静默降级成 local 执行");
+  assert.equal(eventsOfKind(events, "settled").length, 0);
 });
