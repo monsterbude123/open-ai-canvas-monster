@@ -18,13 +18,13 @@
 // 的模块 key 机械推导：路径任一段（目录名或文件名去扩展名）以域 token 开头，或落在域专属目录前缀下。
 // 排除项与开放项在下方显式登记，不静默丢弃。
 //
-// ── 三类计数与判定 ────────────────────────────────────────────────────────────
+// ── 三类计数与判定（严格三态，CORE_DEPS > 0 阻断）──────────────────────────────
 //   域专属缺席数  域专属路径在 full 清单里是入口、在 personal 清单里消失（gating 生效）
-//   真 FAIL 数    域专属路径在 personal 清单里**仍是入口** → DEPLOY_CHUNKS_FAIL（真不合格）
-//   CORE_DEPS 数  核心源码 import 了被关域模块 → 参考项：单列输出，不计入本判据
-//                 （按 REQ-02「有跨域耦合的域先接口化再降级」记 gap + 后续票；
-//                   01-19 起按票面判据降为参考项——域专属入口全缺席且真 FAIL 归零即 OK）
-//   域专属入口全部缺席且无真 FAIL → DEPLOY_CHUNKS_OK
+//   真 FAIL 数    域专属路径在 personal 清单里**仍是入口** → DEPLOY_CHUNKS_FAIL（exit 1，真不合格）
+//   CORE_DEPS 数  核心源码 import 了被关域模块 → DEPLOY_CHUNKS_BLOCKED_CORE_DEPS（exit 1）
+//                 （不算通过；按 REQ-02「有跨域耦合的域先接口化再降级」记 gap + 后续票）
+//   真 FAIL = 0 且 CORE_DEPS = 0 → DEPLOY_CHUNKS_OK（exit 0）
+//   末行同时带「进展」（真 FAIL / 域专属缺席）与「缺口」（CORE_DEPS）两个数。
 //
 // 环境门：DEPLOY_E2E=1 才真跑（需要 go + bun，会真实改写生成产物并跑两次完整构建）；
 // 缺省打印 SKIP 并以 0 退出。
@@ -34,7 +34,7 @@
 //   DEPLOY_E2E_GO    go 可执行文件（默认 go）
 //   DEPLOY_E2E_BUN   bun 可执行文件（默认 bun）
 //
-// 输出：末行 DEPLOY_CHUNKS_OK / DEPLOY_CHUNKS_FAIL / SKIP（CORE_DEPS 计数与清单单列在末行之前）。
+// 输出：末行 DEPLOY_CHUNKS_OK / DEPLOY_CHUNKS_BLOCKED_CORE_DEPS / DEPLOY_CHUNKS_FAIL / SKIP。
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -63,6 +63,9 @@ const DOMAIN_RULES = {
   inspiration: { dirs: [], namePrefixes: ["inspiration-feed", "inspirationFeed"], registry: "灵感（leaf，01-10 已移出）" },
 };
 const MODULE_KEYS = Object.keys(DOMAIN_RULES);
+
+// 01-19 票面点名的那条真 FAIL；只有它确实已缺席时才写进末行的进展说明，不写死结论。
+const DRAMA_PREVIS = "src/lib/canvas/drama-previs.ts";
 
 // 显式排除：路径 token 撞域名但归属另有其域。不登记就会被误判成被关域残留。
 const EXCLUSIONS = [
@@ -175,8 +178,13 @@ const IMPORT_PATTERNS = [/\bfrom\s*["']([^"'\n]+)["']/g, /\bimport\s*["']([^"'\n
 const RESOLVE_SUFFIXES = ["", ".ts", ".tsx", ".css", "/index.ts", "/index.tsx"];
 
 // gate 站点：源码里出现该域的构建期常量 `__M_<域>__` 的文件。
-// 它对该域的 import 位于被 define 注入成字面量后的死分支里（函数体 / 条件展开），
-// 不属于核心耦合——否则 router.tsx 里被 gate 的 teams 页面工厂会被误报成「核心依赖被关域模块」。
+// 只是「可能已保护」的必要条件，不充分：gate 只保护**动态** import——
+// 静态 import 写在被 gate 的文件里，只要该文件本身仍被构建，模块照样进产物。
+// 因此一条边要算「gate 已保护」必须同时满足三条（缺一即回到 CORE_DEPS）：
+//   1. 导入方是 gate 站点（文件里出现该域的 `__M_<域>__`）；
+//   2. 该 specifier 只有动态 `import()` 形态，没有静态值导入（`import x from` / `import "x"` / `require`）；
+//      整条 `import type ... from` 会被构建期擦除，不算静态值导入；
+//   3. 目标源码路径**不在 personal 清单里**（按实际存在性兜底，产物里还在就不算已保护）。
 // 这类边不计入 CORE_DEPS，但会在输出里单列，不静默丢弃。
 function gateConstant(key) {
   return `__M_${key.toUpperCase()}__`;
@@ -216,7 +224,29 @@ function resolveSpecifier(fromRel, spec) {
   return null;
 }
 
-function coreDepEdges() {
+/**
+ * 逐个引号出现点回看当前语句，判定该 specifier 的导入形态。
+ * 静态语句可能跨行，所以回看 400 字符并截到上一个 `;` 之后。
+ */
+function importForms(code, spec) {
+  const escaped = spec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const quoted = new RegExp(`["']${escaped}["']`, "g");
+  const forms = { dynamic: false, staticValue: false, typeOnly: false };
+  let match;
+  while ((match = quoted.exec(code)) !== null) {
+    const before = code.slice(Math.max(0, match.index - 400), match.index);
+    const stmt = before.slice(before.lastIndexOf(";") + 1);
+    if (/\bimport\s*\(\s*$/.test(stmt)) forms.dynamic = true;
+    else if (/\brequire\s*\(\s*$/.test(stmt)) forms.staticValue = true;
+    else if (/\bfrom\s*$/.test(stmt)) {
+      if (/\b(?:import|export)\s+type\s/.test(stmt)) forms.typeOnly = true;
+      else if (/\b(?:import|export)\b/.test(stmt)) forms.staticValue = true;
+    } else if (/\bimport\s*$/.test(stmt)) forms.staticValue = true;
+  }
+  return forms;
+}
+
+function coreDepEdges(personalEntries) {
   const edges = [];
   const gated = [];
   for (const rel of allSourceFiles) {
@@ -226,8 +256,11 @@ function coreDepEdges() {
       const target = resolveSpecifier(rel, spec);
       if (!target || !domainPathSet.has(target)) continue;
       const module = domainOf(target);
-      const edge = { core: rel, domain: target, module };
-      if (gateSites.get(rel)?.has(module)) gated.push(edge);
+      const forms = importForms(code, spec);
+      const edge = { core: rel, domain: target, module, ...forms };
+      const gateSite = gateSites.get(rel)?.has(module) ?? false;
+      const absentInPersonal = !personalEntries.has(target);
+      if (gateSite && forms.dynamic && !forms.staticValue && absentInPersonal) gated.push(edge);
       else edges.push(edge);
     }
   }
@@ -263,7 +296,7 @@ try {
     // 域专属路径在 personal 清单里出现、但 full 里不是入口（不该发生，出现即说明清单漂移）。
     const appearedOnlyInPersonal = domainPaths.filter((rel) => personal.entries.has(rel) && !full.entries.has(rel));
 
-    const { edges, gated } = coreDepEdges();
+    const { edges, gated } = coreDepEdges(personal.entries);
 
     console.log("");
     console.log("── 判据清单（预先声明，来源 .planning/domain-registry.md + deploy/profiles）──");
@@ -287,29 +320,45 @@ try {
       console.log(`  ${item.prefix}（${hits.length} 个文件，personal 清单入口 ${inPersonal.length}）：${item.note}`);
       for (const rel of inPersonal) console.log(`      personal 仍在：${rel}`);
     }
-    console.log("── 核心依赖被关域模块（CORE_DEPS，参考项：单列输出，不计入判据）──");
+    console.log("── 核心依赖被关域模块（CORE_DEPS，阻断项）──");
     if (edges.length === 0) {
       console.log("  无");
     } else {
-      for (const edge of edges) console.log(`  [${edge.module}] 核心 ${edge.core} → 被关域 ${edge.domain}`);
+      for (const edge of edges) {
+        const gateSite = gateSites.get(edge.core)?.has(edge.module) ?? false;
+        const why = !gateSite ? "" : edge.staticValue || !edge.dynamic ? "（gate 站点但未受保护：静态 import）" : "（gate 站点但未受保护：目标仍在 personal 清单）";
+        console.log(`  [${edge.module}] 核心 ${edge.core} → 被关域 ${edge.domain}${why}`);
+      }
     }
-    console.log(`── gate 站点 import（被 \`__M_<域>__\` 死分支保护，不计入 CORE_DEPS）：${gated.length} 条 ──`);
+    console.log(`── gate 站点动态 import（gate 站点 + 纯动态 import + 目标不在 personal 清单，不计入 CORE_DEPS）：${gated.length} 条 ──`);
     for (const edge of gated) console.log(`  [${edge.module}] gate 站点 ${edge.core} → ${edge.domain}`);
     console.log("");
 
-    console.log(`域专属缺席数 ${absent.length} / 真 FAIL 数 ${stillPresent.length + appearedOnlyInPersonal.length} / CORE_DEPS 数 ${edges.length}`);
+    const realFail = stillPresent.length + appearedOnlyInPersonal.length;
+    console.log(`域专属缺席数 ${absent.length} / 真 FAIL 数 ${realFail} / CORE_DEPS 数 ${edges.length}`);
 
-    const failures = [];
-    if (stillPresent.length > 0) failures.push(`域专属入口仍在 personal 产物：${stillPresent.join(" ")}`);
-    if (appearedOnlyInPersonal.length > 0) failures.push(`域专属路径只在 personal 清单出现（清单漂移）：${appearedOnlyInPersonal.join(" ")}`);
-    if (restored.assetCount !== full.assetCount) failures.push(`full 档位 dist/assets 文件数漂移：基线 ${full.assetCount} → 还原后 ${restored.assetCount}`);
-    if (restored.entries.size !== full.entries.size) failures.push(`full 档位清单入口数漂移：基线 ${full.entries.size} → 还原后 ${restored.entries.size}`);
+    const realFailReasons = [];
+    if (stillPresent.length > 0) realFailReasons.push(`域专属入口仍在 personal 产物：${stillPresent.join(" ")}`);
+    if (appearedOnlyInPersonal.length > 0) realFailReasons.push(`域专属路径只在 personal 清单出现（清单漂移）：${appearedOnlyInPersonal.join(" ")}`);
+    const driftReasons = [];
+    if (restored.assetCount !== full.assetCount) driftReasons.push(`full 档位 dist/assets 文件数漂移：基线 ${full.assetCount} → 还原后 ${restored.assetCount}`);
+    if (restored.entries.size !== full.entries.size) driftReasons.push(`full 档位清单入口数漂移：基线 ${full.entries.size} → 还原后 ${restored.entries.size}`);
 
-    if (failures.length > 0) {
-      console.log(`DEPLOY_CHUNKS_FAIL ${failures.join("；")}`);
+    // 末行同时给出「进展」（真 FAIL 与域专属缺席）与「缺口」（CORE_DEPS），两个数都在：
+    // 真 FAIL 归零是真实进展，不能因为 CORE_DEPS 还堵着就把它从末行里抹掉。
+    const progressNote =
+      realFail === 0 ? `真FAIL=0（域专属入口全部缺席 ${absent.length} 个${absent.includes(DRAMA_PREVIS) ? `，含 ${DRAMA_PREVIS}` : ""}）` : `真FAIL=${realFail}（${realFailReasons.join("；")}）`;
+    const gapNote = edges.length > 0 ? `CORE_DEPS=${edges.length}（核心依赖被关域模块，需接口化/归属重划，后续票）` : "CORE_DEPS=0（无核心依赖残留）";
+    const driftNote = driftReasons.length > 0 ? ` ${driftReasons.join("；")}` : "";
+
+    if (realFailReasons.length > 0 || driftReasons.length > 0) {
+      console.log(`DEPLOY_CHUNKS_FAIL ${progressNote} ${gapNote}${driftNote}`);
+      exitCode = 1;
+    } else if (edges.length > 0) {
+      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS ${progressNote} ${gapNote}`);
       exitCode = 1;
     } else {
-      console.log(`DEPLOY_CHUNKS_OK 域专属入口全部缺席（${absent.length}），真 FAIL 0；CORE_DEPS 参考 ${edges.length} 条（已单列，按 REQ-02 记 gap + 后续票）；full 还原后清单入口 ${restored.entries.size} 与基线 ${full.entries.size} 一致`);
+      console.log(`DEPLOY_CHUNKS_OK ${progressNote} ${gapNote}`);
     }
   }
 } catch (error) {
