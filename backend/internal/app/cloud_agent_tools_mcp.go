@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	agenttool "yingce/backend/internal/agent/tool"
 	mcpintegration "yingce/backend/internal/integrations/mcp"
@@ -219,10 +221,14 @@ func (s *Service) ExecuteCloudAgentMCPTool(ctx context.Context, userID, runID, t
 }
 
 // cloudAgentMCPRequest 是 Node 侧 MCP server 与本进程之间的行协议请求。
+//
+// 请求体里没有用户 / 运行身份字段：身份由桥进程入口固定（见 cmd/mcp-stdio）。
+// CallID 只在 declare 操作里出现——它是模型已声明那一次调用的 ID，不是身份。
 type cloudAgentMCPRequest struct {
 	ID        json.RawMessage `json:"id,omitempty"`
 	Op        string          `json:"op"`
 	Tool      string          `json:"tool,omitempty"`
+	CallID    string          `json:"callId,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
@@ -238,6 +244,24 @@ type cloudAgentMCPResponse struct {
 // ServeCloudAgentMCPStdio 以行分隔 JSON 处理 Node 侧的 list / call 请求。
 // 用户与运行身份由调用方固定，不接受请求体声明——MCP 客户端不能自报身份。
 func (s *Service) ServeCloudAgentMCPStdio(ctx context.Context, userID, runID string, in io.Reader, out io.Writer) error {
+	return s.serveCloudAgentMCPStdio(ctx, userID, runID, in, out, false, 0)
+}
+
+// ServeCloudAgentMCPCallStdio 是 MCP server 侧桥实例的入口：与 ServeCloudAgentMCPStdio
+// 同协议、同闸，但**不开启声明通道**（MCP 客户端不能自己声明待执行调用），并允许 call
+// 在 declareWait 内有界等待声明落库——声明与调用是两条独立通道，谁先到没有保证；等待
+// 只把竞态收成有界窗口，超时仍由既有闸拒绝。
+func (s *Service) ServeCloudAgentMCPCallStdio(ctx context.Context, userID, runID string, in io.Reader, out io.Writer, declareWait time.Duration) error {
+	return s.serveCloudAgentMCPStdio(ctx, userID, runID, in, out, false, declareWait)
+}
+
+// ServeCloudAgentMCPDeclareStdio 是声明侧桥实例的入口：只多接受 {"op":"declare"}，
+// 把观察到的模型工具调用登记成 run 的待执行调用。它不执行任何工具。
+func (s *Service) ServeCloudAgentMCPDeclareStdio(ctx context.Context, userID, runID string, in io.Reader, out io.Writer) error {
+	return s.serveCloudAgentMCPStdio(ctx, userID, runID, in, out, true, 0)
+}
+
+func (s *Service) serveCloudAgentMCPStdio(ctx context.Context, userID, runID string, in io.Reader, out io.Writer, allowDeclare bool, declareWait time.Duration) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64<<10), 8<<20)
 	encoder := json.NewEncoder(out)
@@ -253,19 +277,30 @@ func (s *Service) ServeCloudAgentMCPStdio(ctx context.Context, userID, runID str
 			}
 			continue
 		}
-		if err := encoder.Encode(s.cloudAgentMCPDispatch(ctx, userID, runID, request)); err != nil {
+		if err := encoder.Encode(s.cloudAgentMCPDispatch(ctx, userID, runID, request, allowDeclare, declareWait)); err != nil {
 			return err
 		}
 	}
 	return scanner.Err()
 }
 
-func (s *Service) cloudAgentMCPDispatch(ctx context.Context, userID, runID string, request cloudAgentMCPRequest) cloudAgentMCPResponse {
+func (s *Service) cloudAgentMCPDispatch(ctx context.Context, userID, runID string, request cloudAgentMCPRequest, allowDeclare bool, declareWait time.Duration) cloudAgentMCPResponse {
 	response := cloudAgentMCPResponse{ID: request.ID}
 	switch request.Op {
 	case "list":
 		response.OK, response.Tools = true, s.CloudAgentMCPTools()
+	case "declare":
+		if !allowDeclare {
+			response.Error = "MCP 桥实例未开启声明通道"
+			break
+		}
+		if err := s.DeclareCloudAgentMCPToolCall(ctx, userID, runID, request.CallID, request.Tool, request.Arguments); err != nil {
+			response.Error = cloudAgentSafeToolError(err)
+			break
+		}
+		response.OK = true
 	case "call":
+		s.awaitCloudAgentMCPDeclaration(ctx, userID, runID, request.Tool, declareWait)
 		result, err := s.ExecuteCloudAgentMCPTool(ctx, userID, runID, request.Tool, request.Arguments)
 		if err != nil {
 			response.Error = cloudAgentSafeToolError(err)
@@ -276,4 +311,113 @@ func (s *Service) cloudAgentMCPDispatch(ctx context.Context, userID, runID strin
 		response.Error = fmt.Sprintf("未知的 MCP 桥操作: %s", request.Op)
 	}
 	return response
+}
+
+// DeclareCloudAgentMCPToolCall 把「模型已声明的待执行调用」登记进 run 的待执行队列并把
+// CallIndex 指向它。它是 ExecuteCloudAgentMCPTool 那道「必须指向已声明调用」闸的输入
+// 来源，不是闸的替代品：闸本身一行未改，白名单仍由 cloudAgentMCPTool 判定（不在暴露面
+// 内的工具连声明都不接受），审批仍由执行面判定，这里不创建审批卡。
+//
+// 身份由调用方（桥进程入口）固定，不从声明内容里读。
+func (s *Service) DeclareCloudAgentMCPToolCall(ctx context.Context, userID, runID, callID, toolName string, arguments json.RawMessage) error {
+	userID, runID, callID, toolName = strings.TrimSpace(userID), strings.TrimSpace(runID), strings.TrimSpace(callID), strings.TrimSpace(toolName)
+	if userID == "" || runID == "" {
+		return BadAuthRequest("MCP 声明缺少用户或运行标识")
+	}
+	if callID == "" {
+		return BadAuthRequest("MCP 声明缺少调用 ID")
+	}
+	if toolName == "" {
+		return BadAuthRequest("MCP 声明缺少工具名")
+	}
+	if _, exposed := cloudAgentMCPTool(toolName); !exposed {
+		return BadAuthRequest(fmt.Sprintf("工具 %s 不在 MCP 暴露白名单内", toolName))
+	}
+	encoded, err := cloudAgentMCPArguments(arguments)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		run, err := s.repo.CloudAgent(userID, runID)
+		if err != nil {
+			return err
+		}
+		if cloudAgentRunTerminal(run.Status) {
+			return BadAuthRequest(fmt.Sprintf("运行 %s 已结束，不能再声明工具调用", runID))
+		}
+		err = s.repo.MutateCloudAgent(userID, run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+			state, decodeErr := cloudAgentDecode(current)
+			if decodeErr != nil {
+				return decodeErr
+			}
+			if cloudAgentRunTerminal(current.Status) {
+				return BadAuthRequest(fmt.Sprintf("运行 %s 已结束，不能再声明工具调用", runID))
+			}
+			declared := false
+			for index := range state.Calls {
+				if state.Calls[index].ID != callID {
+					continue
+				}
+				// 同一 callID 重复声明是幂等的（重试 / 重复的 declare 行）：只把 CallIndex
+				// 重新指向它，不追加第二份。
+				state.Calls[index].Function.Name, state.Calls[index].Function.Arguments = toolName, encoded
+				state.CallIndex = index
+				declared = true
+				break
+			}
+			if !declared {
+				call := cloudAgentCall{ID: callID}
+				call.Function.Name, call.Function.Arguments = toolName, encoded
+				state.Calls = append(state.Calls, call)
+				state.CallIndex = len(state.Calls) - 1
+			}
+			// 声明不碰 state.Approval：待审批的调用仍按既有语义停在执行面，这里既不批准
+			// 也不清空它。
+			return cloudAgentSave(current, &state)
+		})
+		if errors.Is(err, repository.ErrCreationConflict) {
+			time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+			continue
+		}
+		return err
+	}
+	return fmt.Errorf("declare MCP tool call %s: %w", toolName, repository.ErrCreationConflict)
+}
+
+// awaitCloudAgentMCPDeclaration 在 call 之前有界等待「已声明的待执行调用」落库。
+// 只读状态、不判定任何闸：等不到就照常交给 ExecuteCloudAgentMCPTool，由它按既有闸
+// 拒绝（白名单 / 已声明调用 / 审批）。
+func (s *Service) awaitCloudAgentMCPDeclaration(ctx context.Context, userID, runID, toolName string, wait time.Duration) {
+	if wait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if s.cloudAgentMCPDeclaredCallMatches(userID, runID, toolName) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Service) cloudAgentMCPDeclaredCallMatches(userID, runID, toolName string) bool {
+	run, err := s.repo.CloudAgent(userID, runID)
+	if err != nil {
+		return false
+	}
+	state, err := cloudAgentDecode(run)
+	if err != nil {
+		return false
+	}
+	if state.CallIndex < 0 || state.CallIndex >= len(state.Calls) {
+		return false
+	}
+	return state.Calls[state.CallIndex].Function.Name == toolName
 }
