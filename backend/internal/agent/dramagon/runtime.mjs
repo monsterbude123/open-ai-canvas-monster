@@ -15,8 +15,18 @@
 //   settled        成功完成（Go 侧 ReadOutput 返回 nil）
 //   runtime_error  失败，带 message（Go 侧 ReadOutput 返回 error）
 //   approval_wait  等待审批，不是失败（Go 侧 ReadOutput 识别但不当作错误）
-//   bridge_error   只在 adapter 投影面里保留，宿主自身不主动发
+//   bridge_error   宿主回调面投递失败（Go 侧 ReadOutput 同样判失败）
 // Go 侧消费方：backend/internal/agent/runtime/runtime.go 的 ReadOutput。
+//
+// 契约形状：顶层只有 event / message / payload 三个键，message 只在错误事件里出现且
+// 必须是字符串（contract.Event.Message）。其余字段一律进 payload——ReadOutput 按
+// `message string` 解整行，顶层放对象会让整行解码失败、本轮被判失败。
+//
+// 两套信封不要混用：
+//   stdout   {event, payload}  协议层诊断面，ReadOutput 读
+//   桥回调   {type, ...fields} 治理层回灌面，app 的 cloudAgentPiEvent 读（平铺）
+// 只有治理层事件走桥回调；settled / runtime_error / bridge_error / approval_wait 是
+// 协议层语义，只写 stdout。
 
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -58,6 +68,45 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// BridgeEventError 标记「宿主回调面投递失败」，与模型调用失败分开：
+// 前者发 bridge_error、后者发 runtime_error。两者都让 Go 侧 ReadOutput 判失败，
+// 但诊断语义不同——是回调面断了，还是模型调用断了。
+class BridgeEventError extends Error {}
+
+// bridgeOf 从请求里解析宿主回调端点（Go 侧 Run 注入 bridgeURL / bridgeToken）。
+// 两个字段要么都缺（没有回调面，治理层事件只写 stdout），要么都是非空字符串；
+// 只给一半是协议违约，直接抛错响亮失败，绝不静默当成「没有回调面」。
+function bridgeOf(request) {
+  const url = request.bridgeURL;
+  const token = request.bridgeToken;
+  const absent = (value) => value === undefined || value === null;
+  if (absent(url) && absent(token)) return null;
+  if (typeof url !== "string" || url.trim() === "" || typeof token !== "string" || token.trim() === "") {
+    throw new Error("Agent runtime request fields bridgeURL and bridgeToken must both be non-empty strings");
+  }
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+// postBridgeEvent 把一条治理层事件投给宿主回调面（POST {bridgeURL}/event）。
+// 宿主按平铺 {type, ...} 读，不是 {type, data}；鉴权是 bearer token。
+// 失败必须响亮：回复送不到用户手里比本轮失败更糟，所以网络错误与非 2xx 都抛
+// BridgeEventError，由调用方转成 bridge_error 并终止（不发 settled）。
+async function postBridgeEvent(bridge, type, fields) {
+  let response;
+  try {
+    response = await fetch(`${bridge.url}/event`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bridge.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ type, ...fields }),
+    });
+  } catch (error) {
+    throw new BridgeEventError(`Agent runtime bridge event ${type} is unreachable: ${messageOf(error)}`);
+  }
+  if (!response.ok) {
+    throw new BridgeEventError(`Agent runtime bridge event ${type} failed with HTTP ${response.status}`);
+  }
+}
+
 // adapter 注册表：形状照 contract.go 的 Adapter（name / contractVersion / project）。
 // run 是 adapter 的执行钩子，不属于契约面；缺省 run 表示「只声明、尚未实现」。
 // 校验（声明的 capability 必须有实现）集中在 adapters/registry.mjs。
@@ -69,12 +118,19 @@ registerAdapter(registry, dshAdapter);
 // openai 真实执行路径：请求带 llm 配置时，dramagon 入口直连 OpenAI 兼容端点跑
 // 一轮最小执行环（不含工具调用与多步编排，属后续票）。事件顺序照 contract.go 的
 // EventKind：message_start → message_delta（非流式，整段 content 一次发出）→
-// message_end → settled。失败只发 runtime_error、不发 settled（Go 侧 ReadOutput
+// message_end → settled。失败只发一个错误事件、不发 settled（Go 侧 ReadOutput
 // 据此判失败）；错误消息不得含 apiKey——llm.mjs 已保证，这里不做二次包装。
-async function runLLMTurn(request, llm, { writeEvent, llmCall, exit }) {
+async function runLLMTurn(request, llm, { writeEvent, llmCall, exit, bridge, postEvent }) {
   const messageId = `msg-${request.runId || request.sessionId || "1"}`;
-  writeEvent("message_start", { role: "assistant", messageId });
+  // 治理层事件双写：stdout 是协议层诊断面（契约形状 {event, payload}），宿主回调面
+  // 是前端回灌面（平铺 {type, ...}）。没有回调面时只写 stdout——那是独立运行形态
+  // （e2e / 本地直跑），不是降级：那种形态本来就没有前端可回灌。
+  async function publish(kind, fields) {
+    writeEvent(kind, { payload: fields });
+    if (bridge) await postEvent(bridge, kind, fields);
+  }
   try {
+    await publish("message_start", { role: "assistant", messageId });
     const { content, usage } = await llmCall({
       baseUrl: llm.baseUrl,
       apiKey: llm.apiKey,
@@ -82,15 +138,20 @@ async function runLLMTurn(request, llm, { writeEvent, llmCall, exit }) {
       prompt: typeof request.prompt === "string" ? request.prompt : "",
       systemPrompt: typeof request.systemPrompt === "string" ? request.systemPrompt : "",
     });
-    writeEvent("message_delta", { delta: content, messageId });
-    writeEvent("message_end", {
+    await publish("message_delta", { delta: content, messageId });
+    // messageId 必须与 delta 流一致：宿主据此把整段回复落成 assistant_message，
+    // 前端按同一个 id 定稿流式气泡；缺了它会按 eventId 新开一条重复气泡。
+    await publish("message_end", {
+      messageId,
       message: { role: "assistant", content: [{ type: "text", text: content }] },
       contextUsage: null,
       usage: usage ?? null,
     });
-    writeEvent("settled", { contextUsage: null, sessionFile: "", entries: 0 });
+    writeEvent("settled", { payload: { contextUsage: null, sessionFile: "", entries: 0 } });
   } catch (error) {
-    writeEvent("runtime_error", { message: messageOf(error) });
+    writeEvent(error instanceof BridgeEventError ? "bridge_error" : "runtime_error", {
+      message: messageOf(error),
+    });
     exit(1);
   }
 }
@@ -107,6 +168,8 @@ export function createRuntimeHost(options = {}) {
   // llmCall 是 openai 执行路径的模型调用注入点：缺省直连真实端点，
   // 测试可替换成假实现驱动同一段事件序列逻辑。
   const llmCall = typeof options.llmCall === "function" ? options.llmCall : callChatCompletions;
+  // postEvent 是宿主回调面的投递注入点：缺省真发 HTTP，测试可替换成收集器。
+  const postEvent = typeof options.postEvent === "function" ? options.postEvent : postBridgeEvent;
 
   // 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter、执行位不支持）直接发
   // runtime_error，不经过 adapter 投影——它们不是 runtime 原生事件。
@@ -136,14 +199,16 @@ export function createRuntimeHost(options = {}) {
     // 不进 adapter 注册表（dsh 是 CLI 投影面；直连端点是本入口自己的执行能力，
     // 不是某个 adapter 的）。
     let llm;
+    let bridge;
     try {
       llm = llmOf(request);
+      bridge = bridgeOf(request);
     } catch (error) {
       fail(messageOf(error));
       return;
     }
     if (llm) {
-      return runLLMTurn(request, llm, { writeEvent, llmCall, exit });
+      return runLLMTurn(request, llm, { writeEvent, llmCall, exit, bridge, postEvent });
     }
     if (request.adapter !== undefined && typeof request.adapter !== "string") {
       fail("Agent runtime request field adapter must be a string");
