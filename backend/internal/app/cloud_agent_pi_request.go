@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	agenttool "yingce/backend/internal/agent/tool"
 )
@@ -59,21 +60,28 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	// 8. 构建权限配置
 	permissions := s.buildPermissionsConfig(params.UserID, params.RuntimeState.Request)
 
-	// 9. 构建模型配置
-	modelConfig := s.buildModelConfig(params.ModelID, params.RuntimeState)
-
-	// 10. 解析任务级执行配置：只接线 runtime，Model / Agent / Workspace 的下游消费留
-	// 后续票。缺省（RunConfig 为 nil）时 runtime 留空，由注册表走默认实现，行为与今天
-	// 一致；配置非法直接返回错误，绝不静默回退到默认 runtime。解析只经注册表完成，
-	// 这里不按 runtime 名字分支（D-16）。
-	runtimeName := ""
+	// 9. 解析任务级执行配置（REQ-08）。缺省（RunConfig 为 nil）时三项全留空，由注册表
+	// 走默认实现，行为与今天完全一致；配置非法直接返回错误，绝不静默回退到默认实现。
+	// 解析只经注册表完成，这里不按 runtime 名字分支（D-16）。
+	//
+	// 四项的接线深度：
+	//   - Runtime   → ProcessRequest.Runtime（Go 侧选入口文件），完整接线
+	//   - Agent     → ProcessRequest.Adapter（Node 侧选 adapter 注册表），完整接线
+	//   - Model     → buildModelConfig 的 modelOverride 参数（覆盖 params.ModelID），完整接线
+	//   - Workspace → 校验通过后写进请求的 workspace 字段供 Node 侧可见；真正按 workspace
+	//     隔离进程工作目录需要改 runtime 的 run-directory 机制（每次 run 新建临时目录），
+	//     留后续票
+	runtimeName, agentName, modelOverride, workspaceName := "", "", "", ""
 	if requested := params.RuntimeState.Request.RunConfig; requested != nil {
 		resolved, err := s.ResolveRunConfig(*requested)
 		if err != nil {
 			return cloudAgentPiProcessRequest{}, err
 		}
-		runtimeName = resolved.Runtime
+		runtimeName, agentName, modelOverride, workspaceName = resolved.Runtime, resolved.Agent, resolved.Model, resolved.Workspace
 	}
+
+	// 10. 构建模型配置（任务级 Model 覆盖在这里生效）
+	modelConfig := s.buildModelConfig(params.ModelID, params.RuntimeState, modelOverride)
 
 	// 11. 组装完整请求
 	// 七个 Node 原生载荷字段用 json.RawMessage 承载（Go 侧从不解析其内容，只原样转发）：
@@ -111,6 +119,9 @@ func (s *Service) buildEnhancedPiRequest(_ context.Context, params EnhancedPiReq
 	request := cloudAgentPiProcessRequest{
 		// 运行时实现标识：留空即默认 pi
 		Runtime: runtimeName,
+		// 任务级 Agent（Node 侧 adapter 注册表的 key）与工作空间标识
+		Adapter:   agentName,
+		Workspace: workspaceName,
 
 		// 会话信息：只传数据库里的快照。会话文件与工作目录由运行时在自己的
 		// 临时目录里创建，独立容器里没有服务端的数据目录。
@@ -200,8 +211,14 @@ func (s *Service) buildPermissionsConfig(userID string, req CloudAgentRequest) m
 	}
 }
 
-// buildModelConfig 构建模型配置
-func (s *Service) buildModelConfig(modelID string, state *cloudAgentRuntime) map[string]any {
+// buildModelConfig 构建模型配置。
+//
+// modelOverride 来自任务级配置 RunConfig.Model：非空时覆盖 modelID（任务级指定优先于
+// 请求里的既有模型字段）；为空则行为与今天完全一致。
+func (s *Service) buildModelConfig(modelID string, state *cloudAgentRuntime, modelOverride string) map[string]any {
+	if override := strings.TrimSpace(modelOverride); override != "" {
+		modelID = override
+	}
 	budget := s.cloudAgentContextBudgetForRequest(state.Request)
 	return map[string]any{
 		"id":            modelID,

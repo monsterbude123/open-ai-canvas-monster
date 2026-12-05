@@ -39,7 +39,13 @@ type ProcessRequest struct {
 	BridgeToken string `json:"bridgeToken"`
 	// Runtime 选择 runtime 实现（runtimeRegistry 的 key）。留空走默认 pi，
 	// 旧调用方不需要改；名字同时是 Node 侧 adapter 注册表的 key。
-	Runtime      string `json:"runtime,omitempty"`
+	Runtime string `json:"runtime,omitempty"`
+	// Adapter 选择 Node 侧 adapter 注册表里的实现（任务级配置 RunConfig.Agent）。
+	// 留空时由 runtime 自己的默认 adapter 处理；Node 侧已按此字段解析，无需配合改动。
+	Adapter string `json:"adapter,omitempty"`
+	// Workspace 是任务级工作空间标识（已由 app 侧白名单校验）。第一版只透传给 Node 侧
+	// 可见；真正按它隔离进程工作目录需改 run-directory 机制，留后续票。
+	Workspace    string `json:"workspace,omitempty"`
 	SessionJSONL string `json:"sessionJSONL,omitempty"`
 	SessionID    string `json:"sessionId,omitempty"`
 	UserID       string `json:"userId,omitempty"`
