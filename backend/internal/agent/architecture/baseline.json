@@ -361,6 +361,12 @@
       "package": "internal/hooks",
       "kind": "interface-first",
       "evidence": "票 01-04 T1：核心（task/provider/creation）不再硬引用短剧/方舟/电商/团队四个非叶子域，改为经本包接口调用；本包不 import app/service（CheckDomainImports 门禁覆盖），域实现由 app 组合根装配；backend/internal/hooks/domain_hooks.go:39 Registry；backend/internal/app/domain_hook_adapters.go:11 dramaAfterTaskHook"
+    },
+    {
+      "domain": "Dramagon 策略层",
+      "package": "internal/agent/dramagon/policy",
+      "kind": "core",
+      "evidence": "D-02 Dramagon runtime 内部四层的第四层(上下文装配/验收/恢复);本 phase 只立接口边界,既有装配与恢复逻辑仍在 internal/app 的 cloud_agent_pi_* 文件,迁移留后续票;backend/internal/agent/dramagon/policy/policy.go:31 ContextAssembler"
     }
   ]
 }
