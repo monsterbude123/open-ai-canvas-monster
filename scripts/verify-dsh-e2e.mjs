@@ -27,18 +27,25 @@
 //   DSH_E2E_PROFILE         profile 名（默认 yingce）
 //   DSH_E2E_RUNS            连跑次数（默认 3；模型行为判据要求 pass=3/3）
 //   DSH_E2E_TIMEOUT_MS      单次 dsh 运行上限（默认 240000）
-//   DSH_E2E_MCP_BRIDGE_CMD  MCP server 的 Go 桥进程（缺省时 MCP 不可用，判据 ③ 会失败）
+//   DSH_E2E_MCP_BRIDGE_CMD  MCP server 的 Go 桥进程（缺省时本脚本现场构建 backend/cmd/mcp-stdio）
 //   DSH_E2E_MCP_BRIDGE_ARGS Go 桥参数（JSON 数组或空白分隔）
+//   DSH_E2E_DATA_DIR        桥进程的数据目录（默认 <repo>/.local/verify-fresh-data）
 //   DSH_E2E_SAMPLE_OUT      原始 NDJSON 落盘路径（默认 .local/cache/dsh-e2e/dsh-sample.ndjson）
 //
 // 输出：末行 DSH_E2E_OK / DSH_E2E_FAIL / SKIP。DSH_E2E_FAIL 以非零退出。
 
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MIN_DSH_VERSION, TRANSLATORS, probeDshVersion } from "../backend/internal/agent/dramagon/adapters/dsh.mjs";
+import {
+  MIN_DSH_VERSION,
+  TRANSLATORS,
+  createDeclarationChannel,
+  mcpDeclarationOf,
+  probeDshVersion,
+} from "../backend/internal/agent/dramagon/adapters/dsh.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNTIME_PATH = join(REPO_ROOT, "backend/internal/agent/dramagon/runtime.mjs");
@@ -57,12 +64,27 @@ const RUNS = Number.parseInt(process.env.DSH_E2E_RUNS || "3", 10);
 const TIMEOUT_MS = Number.parseInt(process.env.DSH_E2E_TIMEOUT_MS || "240000", 10);
 const SAMPLE_OUT = resolve(REPO_ROOT, process.env.DSH_E2E_SAMPLE_OUT || ".local/cache/dsh-e2e/dsh-sample.ndjson");
 const MCP_SERVER_NAME = "yingce";
+const DATA_DIR = resolve(REPO_ROOT, process.env.DSH_E2E_DATA_DIR || ".local/verify-fresh-data");
+const BRIDGE_OUT = join(dirname(SAMPLE_OUT), "mcp-stdio");
+// 判据 ③ 要求工具**经影策 MCP server** 执行且有 completed 回执。影策执行闸要求
+// 「必须指向已声明的待执行调用」，所以每条 DSH 链路都要有一个活着的 Go run 作锚点：
+// 脚本为每条链路建一个不带画布的平台级 run，身份经环境变量固定进桥进程入口（DSH 侧
+// 与 adapter 侧都只拿到这个 runID，不能自报）。锚点 run 自己的模型步只写长文本、不调
+// 工具，这样它在 DSH 拿到工具回执之前不会结束。
+const ANCHOR_PROMPT =
+  "请写一份不少于 3000 字的短剧分镜创作方案，涵盖人物小传、分集大纲与前五集分镜；" +
+  "不要调用任何工具，只输出正文。";
+// 优先挑不需要画布/短剧上下文、参数可空的只读工具，模型照着调用的成功率最高。
+const PREFERRED_TOOLS = ["mcp_list_tools", "memory_search", "skill_search"];
 // 让模型优先用影策 MCP 工具；MCP 不可用时退回 DSH 自带 read 工具——后者仍能采到
 // tool_call / tool_result 的真实字段名，但**不算**判据 ③ 的回执。
-const PROMPT =
-  "如果可用，请调用影策 MCP 工具（工具名以 mcp__yingce__ 开头）读取当前画布状态；" +
-  "如果不可用，请改用 read 工具读取 web/package.json 的前 5 行。" +
-  "最后只用一句话说明你看到了什么。";
+function promptFor(toolName) {
+  return (
+    `必须调用影策 MCP 工具 ${toolName}（完整工具名 mcp__${MCP_SERVER_NAME}__${toolName}），参数用空对象 {}；` +
+    "如果该工具不可用，请改用 read 工具读取 web/package.json 的前 5 行。" +
+    "最后只用一句话说明你看到了什么。"
+  );
+}
 
 let cookie = "";
 
@@ -128,7 +150,9 @@ function readAPIKey() {
 }
 
 // runChild 拉起一个子进程并收集 stdout 行；timeoutMs 到点强杀进程树并 reject（判挂死）。
-function runChild(command, args, { env, stdin, cwd = REPO_ROOT, timeoutMs = TIMEOUT_MS }) {
+// onLine 在每收到一条完整 stdout 行时同步回调——原始 dsh 链路靠它**实时**看到模型的
+// tool_call 并赶在 MCP 调用到达前把这次调用声明给 Go（声明必须先落库）。
+function runChild(command, args, { env, stdin, cwd = REPO_ROOT, timeoutMs = TIMEOUT_MS, onLine }) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, {
       cwd,
@@ -139,6 +163,7 @@ function runChild(command, args, { env, stdin, cwd = REPO_ROOT, timeoutMs = TIME
     let stdout = "";
     let stderr = "";
     let finished = false;
+    let pendingLine = "";
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
@@ -149,6 +174,15 @@ function runChild(command, args, { env, stdin, cwd = REPO_ROOT, timeoutMs = TIME
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
+      if (!onLine) return;
+      pendingLine += chunk;
+      let index = pendingLine.indexOf("\n");
+      while (index >= 0) {
+        const line = pendingLine.slice(0, index);
+        pendingLine = pendingLine.slice(index + 1);
+        if (line.trim() !== "") onLine(line);
+        index = pendingLine.indexOf("\n");
+      }
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
@@ -214,19 +248,146 @@ async function probeMcp(env) {
   return { ok: true, toolCount: tools.length, callableCount: callable.length, tools };
 }
 
-// fetchOrders 读计费订单（status=all 覆盖 reserved/running/settled/uncertain/refunded），
-// 偶发网络失败重试三次；三次都失败才抛给调用方按本轮失败计。
+// fetchOrders 读计费订单（status=all 覆盖 reserved/running/settled/uncertain/refunded）。
+// 后端在锚点 run 的模型步 + DSH 流量并发时偶发连接级失败（实测 `fetch failed`），因此
+// 重试五次、逐次拉长退避；五次都失败才抛给调用方按本轮失败计。
 async function fetchOrders() {
   let lastError;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
     try {
       return (await api("/api/admin/billing-orders?status=all&limit=50")).orders ?? [];
     } catch (error) {
       lastError = error;
-      if (attempt < 3) await new Promise((resolvePromise) => setTimeout(resolvePromise, 1000 * attempt));
+      if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
     }
   }
   throw lastError;
+}
+
+// buildBridge 现场构建 backend/cmd/mcp-stdio（票 01-21 T1 的入口）。构建失败是交付物
+// 问题，按 FAIL 计；没有 Go 工具链是环境不齐，按 SKIP 计。
+async function buildBridge() {
+  const provided = (process.env.DSH_E2E_MCP_BRIDGE_CMD || "").trim();
+  if (provided !== "") return { command: provided, built: false };
+  const version = await runChild("go", ["version"], { timeoutMs: 60_000 });
+  if (version.code !== 0) {
+    skip(`没有可用的 Go 工具链，无法构建 MCP 桥（go version: ${(version.stderr || "").trim().slice(0, 120)}）`);
+  }
+  mkdirSync(dirname(BRIDGE_OUT), { recursive: true });
+  const built = await runChild("go", ["build", "-o", BRIDGE_OUT, "./cmd/mcp-stdio"], {
+    cwd: join(REPO_ROOT, "backend"),
+    timeoutMs: 600_000,
+  });
+  if (built.code !== 0 || !existsSync(BRIDGE_OUT)) {
+    console.log(`DSH_E2E_FAIL MCP 桥构建失败（code=${built.code}）: ${(built.stderr || "").trim().slice(0, 400)}`);
+    process.exitCode = 1;
+    return null;
+  }
+  console.log(`mcp bridge built: ${BRIDGE_OUT}`);
+  return { command: BRIDGE_OUT, built: true };
+}
+
+// bridgeEnv 把桥进程需要的身份与数据目录固定进环境：身份由入口固定，DSH 与 MCP 客户端
+// 都拿不到改它的口子。声明桥（--declare）只给 adapter / 本脚本用，MCP server 侧拉起的
+// 桥实例不带 --declare。
+function bridgeEnv(base, bridgeCommand, userID, runID) {
+  return {
+    ...base,
+    CANVAS_BACKEND_DATA_DIR: DATA_DIR,
+    CANVAS_AUTO_MIGRATE: "false",
+    YINGCE_MCP_USER_ID: userID,
+    YINGCE_MCP_RUN_ID: runID,
+    YINGCE_MCP_BRIDGE_CMD: bridgeCommand,
+    YINGCE_MCP_BRIDGE_ARGS: process.env.DSH_E2E_MCP_BRIDGE_ARGS || "",
+    YINGCE_MCP_DECLARE_CMD: bridgeCommand,
+    YINGCE_MCP_DECLARE_ARGS: JSON.stringify(["--declare"]),
+    YINGCE_MCP_SERVER_NAME: MCP_SERVER_NAME,
+  };
+}
+
+// listBridgeTools 直接问桥进程要暴露面清单（list 不需要 run），用来挑一个模型能照着
+// 调用、且不需要画布上下文的工具写进提示词。
+async function listBridgeTools(bridgeCommand) {
+  const result = await runChild(bridgeCommand, [], {
+    env: bridgeEnv(process.env, bridgeCommand, "probe", "probe"),
+    stdin: `${JSON.stringify({ id: 1, op: "list" })}\n`,
+    timeoutMs: 60_000,
+  });
+  const response = parseJSONLines(result.stdout).find((message) => message.id === 1);
+  if (!response || response.ok !== true || !Array.isArray(response.tools)) {
+    throw new Error(`MCP 桥没有给出工具清单（code=${result.code}）: ${(result.stderr || "").trim().slice(0, 200)}`);
+  }
+  return response.tools;
+}
+
+// pickTool 选一个可自动放行（requiresApproval === false）、参数可空的只读工具。
+function pickTool(tools) {
+  const callable = tools.filter((tool) => tool.requiresApproval === false && tool.readOnly === true);
+  const noRequired = callable.filter((tool) => {
+    const required = tool.inputSchema?.required;
+    return Array.isArray(required) ? required.length === 0 : required === undefined;
+  });
+  for (const name of PREFERRED_TOOLS) {
+    const found = noRequired.find((tool) => tool.name === name);
+    if (found) return found;
+  }
+  if (noRequired.length === 0) throw new Error("MCP 暴露面里没有参数可空的只读工具");
+  return noRequired[0];
+}
+
+// createAnchorRun 建一个不带画布的平台级 run 作为判据 ③ 的执行锚点。锚点自己的模型步
+// 只写长文本、不调工具，所以不会与 DSH 声明的那一次调用抢 CallIndex。
+async function createAnchorRun(label) {
+  const data = await api("/api/agent/runs", {
+    method: "POST",
+    body: {
+      prompt: ANCHOR_PROMPT,
+      permissionMode: "auto",
+      contextScope: [],
+      idempotencyKey: `dsh-e2e-${label}-${Date.now()}`,
+      budget: { maxCredits: 1 },
+      channelId: CHANNEL_ID,
+      channelModelKey: MODEL_KEY,
+    },
+  });
+  const id = data?.run?.id;
+  if (typeof id !== "string" || id === "") throw new Error("锚点 run 没有返回 ID");
+  return id;
+}
+
+// cancelRun 释放一个锚点 run；已结束 / 已取消时静默忽略。
+async function cancelRun(id) {
+  if (!id) return;
+  try {
+    await api(`/api/agent/runs/${id}/cancel`, { method: "POST" });
+  } catch {
+    // 锚点已经自己结束或被取消：不需要再释放。
+  }
+}
+
+// releaseAnchors 在建新锚点前把本脚本遗留的锚点 run 放掉——账号的「进行中 Agent 对话」
+// 有配额上限，锚点不及时释放会让后续链路建不出 run（实测 403 quota_exceeded）。
+// 只按**锚点提示词逐字匹配**识别自己建的 run，读不到就不动，绝不误取消别人的对话。
+async function releaseAnchors() {
+  const candidates = new Set();
+  try {
+    const page = await api("/api/agent/conversations?limit=50");
+    for (const item of page?.items ?? []) {
+      if (["completed", "failed", "cancelled", "rejected"].includes(item.status)) continue;
+      candidates.add(item.latestRunId || item.id);
+    }
+  } catch {
+    return;
+  }
+  for (const id of candidates) {
+    try {
+      const data = await api(`/api/agent/runs/${id}`);
+      const run = data?.run ?? data;
+      if (run?.userPrompt === ANCHOR_PROMPT) await cancelRun(id);
+    } catch {
+      // 读不到这条 run 的提示词：宁可留着配额压力，也不误取消别人的对话。
+    }
+  }
 }
 
 // printMeasuredFields 逐类打印实测字段名：observed 的类给字段并集，未观察到的类明确标出。
@@ -265,11 +426,14 @@ async function main() {
     skip("没有系统渠道 API Key：请设 DSH_E2E_API_KEY 或 DSH_E2E_API_KEY_FILE（01-06 交付的 API Key 通道）");
   }
 
+  let userID = "";
   try {
-    await api("/api/auth/login", { method: "POST", body: { username: USERNAME, password: PASSWORD } });
+    const login = await api("/api/auth/login", { method: "POST", body: { username: USERNAME, password: PASSWORD } });
+    userID = typeof login?.user?.id === "string" ? login.user.id : "";
   } catch (error) {
     skip(`后端不可达或登录失败: ${messageOf(error)}`);
   }
+  if (userID === "") skip("登录响应里没有用户 ID，无法为 MCP 桥固定身份");
   console.log(`login ok: ${USERNAME}`);
 
   let channel = null;
@@ -303,10 +467,21 @@ async function main() {
     YINGCE_MCP_SERVER_PATH: MCP_SERVER_PATH,
   };
   if (isAbsolute(DSH_BIN)) env.PATH = `${dirname(DSH_BIN)}${process.platform === "win32" ? ";" : ":"}${env.PATH ?? ""}`;
-  if ((process.env.DSH_E2E_MCP_BRIDGE_CMD || "").trim() !== "") {
-    env.YINGCE_MCP_BRIDGE_CMD = process.env.DSH_E2E_MCP_BRIDGE_CMD.trim();
-    env.YINGCE_MCP_BRIDGE_ARGS = process.env.DSH_E2E_MCP_BRIDGE_ARGS || "";
+
+  // 判据 ③ 的执行面：先构建 MCP 桥，再问它要暴露面清单，挑一个模型能照着调用的工具。
+  const bridge = await buildBridge();
+  if (!bridge) return;
+  let tool = null;
+  try {
+    const tools = await listBridgeTools(bridge.command);
+    tool = pickTool(tools);
+    console.log(`mcp exposed tools=${tools.length} picked=${tool.name}`);
+  } catch (error) {
+    console.log(`DSH_E2E_FAIL MCP 桥不可用: ${messageOf(error)}`);
+    process.exitCode = 1;
+    return;
   }
+  const PROMPT = promptFor(tool.name);
 
   // profile 本身是本票交付物：合成失败属于 FAIL，不是环境不齐。
   const dumped = await runChild(DSH_BIN, ["--profile", PROFILE, "--dump-config"], { env, timeoutMs: 120_000 });
@@ -327,31 +502,74 @@ async function main() {
     const runFailures = [];
 
     // (a) 原始 dsh 运行：采 NDJSON，逐类核对字段名。挂死按本轮失败计，不中止整轮判定。
+    //     这条链路没有 adapter，所以由本脚本扮演「观察到模型 tool_call 的一侧」：实时读
+    //     dsh 的 NDJSON，把影策 MCP 工具调用声明给 Go（声明必须先于 MCP 调用落库）。
     let rawEvents = [];
+    let anchorRaw = "";
     try {
-      const raw = await runChild(DSH_BIN, ["--profile", PROFILE, "--json", PROMPT], { env });
-      rawEvents = parseJSONLines(raw.stdout);
-      lastRaw = rawEvents;
-      const textEvents = rawEvents.filter((event) => event.type === "text" && typeof event.text === "string" && event.text.trim() !== "");
-      console.log(`[${label}] dsh exit=${raw.code} events=${rawEvents.length} textEvents=${textEvents.length}`);
-      if (raw.code !== 0) runFailures.push(`dsh 退出码 ${raw.code}`);
-      if (textEvents.length === 0) runFailures.push("原始 NDJSON 里没有 DSH assistant text 事件");
+      await releaseAnchors();
+      anchorRaw = await createAnchorRun(`${index}-raw`);
+      const rawEnv = bridgeEnv(env, bridge.command, userID, anchorRaw);
+      const declarations = [];
+      let channel = null;
+      try {
+        channel = createDeclarationChannel({
+          command: bridge.command,
+          args: ["--declare"],
+          env: rawEnv,
+        });
+        const raw = await runChild(DSH_BIN, ["--profile", PROFILE, "--json", PROMPT], {
+          env: rawEnv,
+          onLine: (line) => {
+            let event;
+            try {
+              event = JSON.parse(line);
+            } catch {
+              return;
+            }
+            const declaration = mcpDeclarationOf(event, MCP_SERVER_NAME);
+            if (!declaration) return;
+            declarations.push(declaration.tool);
+            channel.declare(declaration).catch((error) => {
+              console.log(`[${label}] 声明失败 ${declaration.tool}: ${messageOf(error)}`);
+            });
+          },
+        });
+        rawEvents = parseJSONLines(raw.stdout);
+        lastRaw = rawEvents;
+        const textEvents = rawEvents.filter((event) => event.type === "text" && typeof event.text === "string" && event.text.trim() !== "");
+        console.log(
+          `[${label}] dsh exit=${raw.code} events=${rawEvents.length} textEvents=${textEvents.length} ` +
+            `declared=${JSON.stringify(declarations)} anchor=${anchorRaw}`,
+        );
+        if (raw.code !== 0) runFailures.push(`dsh 退出码 ${raw.code}`);
+        if (textEvents.length === 0) runFailures.push("原始 NDJSON 里没有 DSH assistant text 事件");
+      } finally {
+        if (channel) await channel.dispose().catch(() => {});
+        await cancelRun(anchorRaw);
+      }
     } catch (error) {
       runFailures.push(`dsh 原始运行失败: ${messageOf(error)}`);
       console.log(`[${label}] dsh 原始运行失败: ${messageOf(error)}`);
     }
 
     // (b) adapter 路径：runtime.mjs 不带桥、不带 llm → 走 dsh adapter，回灌契约事件。
+    //     adapter 自己按 YINGCE_MCP_DECLARE_CMD 起声明桥，声明与 MCP 调用分属两条通道。
     const request = { adapter: "dsh", runtime: "dramagon", prompt: PROMPT };
+    let adapterEnv = env;
+    let anchorAdapter = "";
     try {
+      await releaseAnchors();
+      anchorAdapter = await createAnchorRun(`${index}-adapter`);
+      adapterEnv = bridgeEnv(env, bridge.command, userID, anchorAdapter);
       const runtime = await runChild(process.execPath, [RUNTIME_PATH], {
-        env,
+        env: adapterEnv,
         stdin: `${JSON.stringify(request)}\n`,
       });
       const contractEvents = parseJSONLines(runtime.stdout);
       const contractKinds = contractEvents.map((event) => event.event);
       const contractErrors = contractEvents.filter((event) => event.event === "runtime_error" || event.event === "bridge_error");
-      console.log(`[${label}] runtime exit=${runtime.code} contract=${JSON.stringify(contractKinds)}`);
+      console.log(`[${label}] runtime exit=${runtime.code} contract=${JSON.stringify(contractKinds)} anchor=${anchorAdapter}`);
       if (!contractKinds.includes("message_delta")) runFailures.push("adapter 回灌的契约事件里没有 message_delta（assistant 消息）");
       if (contractErrors.length > 0) {
         runFailures.push(`adapter 回灌了错误事件: ${contractErrors.map((event) => event.message ?? event.event).join(" | ")}`);
@@ -359,6 +577,8 @@ async function main() {
     } catch (error) {
       runFailures.push(`adapter 路径运行失败: ${messageOf(error)}`);
       console.log(`[${label}] adapter 路径运行失败: ${messageOf(error)}`);
+    } finally {
+      await cancelRun(anchorAdapter);
     }
 
     // (c) 计费切面：本次运行窗口内该渠道该模型的订单记录。查询失败按本轮失败计，
@@ -388,7 +608,7 @@ async function main() {
     }
 
     // (d) 工具回执：必须经影策 MCP server，且有 completed 回执。
-    const mcp = await probeMcp(env);
+    const mcp = await probeMcp(adapterEnv);
     const mcpCalls = rawEvents.filter(
       (event) => event.type === "tool_call" && typeof event.tool === "string" && event.tool.startsWith(`mcp__${MCP_SERVER_NAME}__`),
     );
