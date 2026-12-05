@@ -183,6 +183,140 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// ── 影策 MCP 声明通道 ────────────────────────────────────────────────────────
+// DSH 的模型自己声明工具调用（NDJSON 的 tool_call 事件），而 Go 侧 MCP 执行闸要求
+// 「必须指向已声明的待执行调用」。adapter 正是观察到这些事件的一侧，所以由它把
+// mcp__<server>__<rawName> 的调用登记给 Go；MCP 客户端自己声明不了——它拉起的桥实例
+// 不开声明通道（见 backend/cmd/mcp-stdio 与 cloud_agent_tools_mcp.go）。
+//
+// 顺序：声明与 MCP 调用是两条独立通道，谁先到没有保证。Go 侧 call 会**有界等待**声明
+// 落库，等不到仍按既有闸拒绝；这里只负责「看到模型声明就立刻登记」，不阻塞事件流。
+
+const DEFAULT_MCP_SERVER = "yingce";
+
+// mcpToolNameOf 把 DSH 侧的 MCP 工具名（mcp__<server>__<rawName>）还原成影策工具名；
+// 不是该 server 的工具返回 null（DSH 自带的 read 等原生工具不归影策治理）。
+export function mcpToolNameOf(tool, serverName = DEFAULT_MCP_SERVER) {
+  if (typeof tool !== "string") return null;
+  const prefix = `mcp__${serverName}__`;
+  if (!tool.startsWith(prefix)) return null;
+  const raw = tool.slice(prefix.length);
+  return raw === "" ? null : raw;
+}
+
+// mcpDeclarationOf 把一条 DSH tool_call 事件转成 Go 声明载荷；不是影策 MCP 调用返回 null。
+// 载荷里只有「模型声明了哪一次调用」，没有任何身份字段——身份由桥进程入口固定。
+export function mcpDeclarationOf(raw, serverName = DEFAULT_MCP_SERVER) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.type !== "tool_call") return null;
+  const tool = mcpToolNameOf(raw.tool, serverName);
+  if (tool === null) return null;
+  const callId = typeof raw.callId === "string" ? raw.callId : "";
+  if (callId === "") return null;
+  const input = raw.input === undefined || raw.input === null ? {} : raw.input;
+  if (typeof input !== "object" || Array.isArray(input)) return null;
+  return { op: "declare", callId, tool, arguments: input };
+}
+
+// createDeclarationChannel 起一个声明侧桥进程（Go 侧 --declare 实例），按行写声明并按
+// FIFO 配对应答。任何退出路径都要把子进程收干净：dispose 先 SIGTERM，宽限后 SIGKILL。
+export function createDeclarationChannel({
+  command,
+  args = [],
+  env = process.env,
+  spawn: spawnFn = spawn,
+  timeoutMs = 20000,
+}) {
+  const child = spawnFn(command, args, { stdio: ["pipe", "pipe", "inherit"], env });
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = [];
+  let nextId = 1;
+  let failure = null;
+  let disposed = null;
+
+  function settle(entry, error, value) {
+    clearTimeout(entry.timer);
+    if (error) entry.reject(error);
+    else entry.resolve(value);
+  }
+
+  function failAll(error) {
+    while (pending.length > 0) settle(pending.shift(), error);
+  }
+
+  lines.on("line", (line) => {
+    if (line.trim() === "") return;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      // 桥进程不要往 stdout 写日志；非 JSON 行忽略，交给超时兜底。
+      return;
+    }
+    const entry = pending.shift();
+    if (!entry) return;
+    if (message && Object.hasOwn(message, "id") && message.id !== entry.id) {
+      settle(entry, new Error("声明桥应答错位"));
+      return;
+    }
+    settle(entry, null, message);
+  });
+
+  child.on("error", (error) => {
+    failure = error;
+    failAll(error);
+  });
+  child.on("close", (code) => {
+    failure = new Error(`声明桥进程已退出（code ${code}）`);
+    failAll(failure);
+  });
+
+  function declare(payload) {
+    if (failure) return Promise.reject(failure);
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = pending.findIndex((entry) => entry.id === id);
+        if (index >= 0) pending.splice(index, 1);
+        reject(new Error(`声明桥请求超时（${timeoutMs}ms）`));
+      }, timeoutMs);
+      timer.unref?.();
+      pending.push({ id, resolve, reject, timer });
+      child.stdin.write(`${JSON.stringify({ id, ...payload })}\n`);
+    });
+  }
+
+  function dispose() {
+    if (disposed) return disposed;
+    disposed = (async () => {
+      failAll(new Error("声明桥已关闭"));
+      lines.close();
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const closed = new Promise((resolve) => child.once("close", resolve));
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+      timer.unref?.();
+      await closed;
+      clearTimeout(timer);
+    })();
+    return disposed;
+  }
+
+  return { declare, dispose };
+}
+
+// bridgeArgList 解析桥进程参数：JSON 数组优先，否则按空白切分。
+function bridgeArgList(raw) {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (text === "") return [];
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) return parsed.map(String);
+  } catch {
+    // 不是 JSON 数组时按空白切分。
+  }
+  return text.split(/\s+/).filter((part) => part !== "");
+}
+
 // createDshAdapter 返回一个 dsh adapter；spawn / env 可注入，测试用假 spawn，不真跑 dsh。
 //
 // run 的子进程形状：{ stdout, stderr, on("error"|"close") }，即 node:child_process.spawn
@@ -196,6 +330,24 @@ export function createDshAdapter(options = {}) {
   const versionProbe = options.versionProbe ?? (options.spawn === undefined ? probeDshVersion : null);
   // 成功路径上的 stderr 诊断出口：契约没有诊断事件种类，写到 runtime 自己的 stderr。
   const diagnostics = options.diagnostics ?? process.stderr;
+  // 声明通道：显式注入优先；否则按环境变量起一个声明侧桥进程（未配置 = 不声明，
+  // DSH 回到只有原生工具的形态）。MCP server 名与 profile 的 serverName 一致。
+  const serverName = (env.YINGCE_MCP_SERVER_NAME ?? "").trim() || DEFAULT_MCP_SERVER;
+  const declareCommand = (env.YINGCE_MCP_DECLARE_CMD ?? "").trim();
+  // 声明通道按 run 创建：每次 run 起一个声明侧桥进程，run 收尾即收干净；未配置
+  // YINGCE_MCP_DECLARE_CMD 时不声明（DSH 回到只有原生工具的形态）。显式注入的通道
+  // 归调用方所有，adapter 不替它 dispose。
+  const ownsDeclarationChannel = options.declarationChannel === undefined;
+  const openDeclarationChannel = () =>
+    options.declarationChannel ??
+    (declareCommand === ""
+      ? null
+      : createDeclarationChannel({
+          command: declareCommand,
+          args: bridgeArgList(env.YINGCE_MCP_DECLARE_ARGS),
+          env,
+          spawn: spawnFn,
+        }));
 
   const adapter = {
     name: "dsh",
@@ -234,9 +386,19 @@ export function createDshAdapter(options = {}) {
       }
 
       let child;
+      const channel = openDeclarationChannel();
+      const closeChannel = async () => {
+        if (!channel || !ownsDeclarationChannel) return;
+        try {
+          await channel.dispose();
+        } catch {
+          // 收尾失败不影响本轮判定：声明桥进程已随本轮结束被放弃。
+        }
+      };
       try {
         child = spawnFn("dsh", args, { stdio: ["ignore", "pipe", "pipe"] });
       } catch (error) {
+        await closeChannel();
         emit({ event: "runtime_error", message: `dsh spawn failed: ${messageOf(error)}` });
         return;
       }
@@ -286,9 +448,19 @@ export function createDshAdapter(options = {}) {
           projectedAny = true;
           emitEvent(projected);
         }
+        // 模型声明了影策 MCP 工具调用：立刻登记给 Go（不阻塞事件流，Go 侧 call 会等
+        // 声明落库）。声明失败只写诊断——执行仍由 Go 侧既有闸判定，不会因为声明
+        // 失败而放行。
+        const declaration = channel ? mcpDeclarationOf(raw, serverName) : null;
+        if (declaration) {
+          channel.declare(declaration).catch((error) => {
+            diagnostics.write(`影策 MCP 声明失败: ${messageOf(error)}\n`);
+          });
+        }
       }
 
       await closed;
+      await closeChannel();
 
       if (spawnError) {
         emitEvent({ event: "runtime_error", message: `dsh spawn failed: ${messageOf(spawnError)}` });

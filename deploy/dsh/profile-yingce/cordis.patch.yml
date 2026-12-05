@@ -19,8 +19,13 @@
 #   YINGCE_SYSTEM_CHANNEL_ID   本次 run 的系统渠道 ID
 #   YINGCE_SYSTEM_MODEL_ID     本次 run 的模型 SKU
 #   YINGCE_API_KEY             走系统渠道代理 API Key 鉴权通道的密钥
+#   YINGCE_MCP_BRIDGE_CMD      影策 MCP 执行桥可执行文件（backend/cmd/mcp-stdio 的构建产物）
+#   YINGCE_MCP_BRIDGE_ARGS     执行桥参数（身份由入口固定；**不得**含 --declare）
+#   YINGCE_MCP_USER_ID         本次 run 的用户 ID（执行桥入口固定身份用）
+#   YINGCE_MCP_RUN_ID          本次 run 的运行 ID（执行桥入口固定身份用）
 # 可选：
 #   YINGCE_MCP_SERVER_PATH     mcp-server.mjs 的绝对路径（缺省用仓库相对路径）
+#   YINGCE_MCP_DECLARE_WAIT_MS 执行桥等待声明落库的上限（毫秒，缺省 10000）
 
 # ── 1. LLM provider：影策系统渠道代理 ───────────────────────────────────────
 # 覆盖 dsh-base 的 `llm-pi-ai` 行。patch 整体替换该行 config（不合并），所以这里
@@ -64,3 +69,15 @@
         command: !!js "process.execPath"
         args:
           - !!js "process.env.YINGCE_MCP_SERVER_PATH ?? 'backend/internal/agent/dramagon/mcp-server.mjs'"
+        # MCP server 的子进程 env：显式层在 scrub 之后合并（scrub 只去掉凭据形状与
+        # DSH_*）。执行桥与身份在这里显式声明，值仍由启动本次 run 的一侧注入。
+        #   - 执行桥 = T1 的入口 backend/cmd/mcp-stdio（mcp-server.mjs 拉起它）。
+        #   - 参数里**没有** --declare：MCP 客户端拉起的桥实例不开声明通道，它不能自己
+        #     声明待执行调用；声明只能来自观察到模型 tool_call 的那一侧（dsh adapter）。
+        #   - 身份（用户 / 运行）由桥进程入口固定，请求体里没有身份字段。
+        env:
+          YINGCE_MCP_BRIDGE_CMD: !!js "process.env.YINGCE_MCP_BRIDGE_CMD ?? ''"
+          YINGCE_MCP_BRIDGE_ARGS: !!js "process.env.YINGCE_MCP_BRIDGE_ARGS ?? ''"
+          YINGCE_MCP_USER_ID: !!js "process.env.YINGCE_MCP_USER_ID ?? ''"
+          YINGCE_MCP_RUN_ID: !!js "process.env.YINGCE_MCP_RUN_ID ?? ''"
+          YINGCE_MCP_DECLARE_WAIT_MS: !!js "process.env.YINGCE_MCP_DECLARE_WAIT_MS ?? ''"

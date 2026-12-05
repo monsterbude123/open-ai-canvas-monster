@@ -15,8 +15,11 @@ import {
   MIN_DSH_VERSION,
   TRANSLATORS,
   compareDshVersions,
+  createDeclarationChannel,
   createDshAdapter,
   dshAdapter,
+  mcpDeclarationOf,
+  mcpToolNameOf,
   parseDshVersion,
 } from "./dsh.mjs";
 import { CAPABILITIES, createRegistry, listAdapters, registerAdapter, resolveAdapter } from "./registry.mjs";
@@ -609,4 +612,139 @@ test("真实 DSH 采样：九类事件的字段名与取值逐条对上翻译表
   // 采样至少要覆盖一次真实模型回复，否则这份文件证明不了 assistant 事件。
   assert.ok((seen.get("text") ?? []).length > 0, "采样里必须有 text 事件（真实模型回复）");
   assert.ok((seen.get("final") ?? []).length > 0, "采样里必须有 final 事件");
+});
+
+// ── 影策 MCP 声明通道（票 01-21 T2）──────────────────────────────────────────
+// DSH 的模型自己声明工具调用；Go 侧执行闸要求「必须指向已声明的待执行调用」，所以
+// adapter 必须把 mcp__yingce__* 的 tool_call 登记给 Go，且不能登记原生工具。
+
+// 假声明桥进程：stdin 收行、stdout 出应答；kill 后发 close。
+function fakeBridgeSpawn({ responses = [], exitOnStart = false } = {}) {
+  const written = [];
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  child.stdout = new Readable({ read() {} });
+  child.stdin = {
+    write: (chunk) => {
+      written.push(chunk);
+      const next = responses.shift();
+      if (next !== undefined) setImmediate(() => child.stdout.push(`${JSON.stringify(next)}\n`));
+      return true;
+    },
+  };
+  child.kill = (signal) => {
+    child.killSignal = signal;
+    setImmediate(() => {
+      child.exitCode = 0;
+      child.emit("close", 0);
+    });
+    return true;
+  };
+  const spawn = (command, args, options) => {
+    spawn.calls.push({ command, args, options });
+    if (exitOnStart) setImmediate(() => child.emit("close", 1));
+    return child;
+  };
+  spawn.calls = [];
+  return { spawn, child, written };
+}
+
+test("mcpToolNameOf / mcpDeclarationOf 只认影策 MCP 工具并还原工具名", () => {
+  assert.equal(mcpToolNameOf("mcp__yingce__canvas_get_state"), "canvas_get_state");
+  assert.equal(mcpToolNameOf("mcp__yingce__canvas_get_state", "yingce"), "canvas_get_state");
+  // 反例：DSH 原生工具、别的 server、空工具名都不是影策 MCP 调用。
+  assert.equal(mcpToolNameOf("read"), null);
+  assert.equal(mcpToolNameOf("mcp__other__canvas_get_state"), null);
+  assert.equal(mcpToolNameOf("mcp__yingce__"), null);
+  assert.equal(mcpToolNameOf(undefined), null);
+
+  assert.deepEqual(
+    mcpDeclarationOf({ type: "tool_call", callId: "call-1", tool: "mcp__yingce__canvas_get_state", input: { canvasId: "c1" } }),
+    { op: "declare", callId: "call-1", tool: "canvas_get_state", arguments: { canvasId: "c1" } },
+  );
+  // 缺 input 时按空对象声明（与 Go 侧 cloudAgentMCPArguments 的口径一致）。
+  assert.deepEqual(
+    mcpDeclarationOf({ type: "tool_call", callId: "call-2", tool: "mcp__yingce__skill_search" }),
+    { op: "declare", callId: "call-2", tool: "skill_search", arguments: {} },
+  );
+  // 反例：原生工具 / 非 tool_call / 缺 callId / 参数不是对象一律不声明。
+  assert.equal(mcpDeclarationOf({ type: "tool_call", callId: "c", tool: "read", input: {} }), null);
+  assert.equal(mcpDeclarationOf({ type: "tool_result", callId: "c", tool: "mcp__yingce__x" }), null);
+  assert.equal(mcpDeclarationOf({ type: "tool_call", tool: "mcp__yingce__x", input: {} }), null);
+  assert.equal(mcpDeclarationOf({ type: "tool_call", callId: "c", tool: "mcp__yingce__x", input: [] }), null);
+  assert.equal(mcpDeclarationOf(null), null);
+});
+
+test("run 把模型声明的影策 MCP 调用登记给 Go，原生工具不登记", async () => {
+  const declared = [];
+  let disposeCalls = 0;
+  const channel = {
+    declare: (payload) => {
+      declared.push(payload);
+      return Promise.resolve({ ok: true });
+    },
+    dispose: () => {
+      disposeCalls += 1;
+      return Promise.resolve();
+    },
+  };
+  const spawn = fakeSpawn({
+    lines: [
+      JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" }),
+      JSON.stringify({ type: "tool_call", callId: "call-1", tool: "mcp__yingce__canvas_get_state", input: { canvasId: "c1" } }),
+      JSON.stringify({ type: "tool_result", callId: "call-1", status: "completed", result: "ok" }),
+      JSON.stringify({ type: "tool_call", callId: "call-2", tool: "read", input: { path: "web/package.json" } }),
+      JSON.stringify({ type: "final", sessionId: "s", reason: { kind: "completed" }, text: "完成" }),
+    ],
+  });
+  const adapter = createDshAdapter({ spawn, env: {}, declarationChannel: channel });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+
+  assert.deepEqual(declared, [{ op: "declare", callId: "call-1", tool: "canvas_get_state", arguments: { canvasId: "c1" } }]);
+  // 注入的通道归调用方所有：adapter 不得替它 dispose。
+  assert.equal(disposeCalls, 0);
+  // 声明不改变契约事件流（本轮仍是成功收尾）。
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
+});
+
+test("未配置声明通道时不起第二个进程，也不声明（反例）", async () => {
+  const spawn = fakeSpawn({
+    lines: [
+      JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" }),
+      JSON.stringify({ type: "tool_call", callId: "call-1", tool: "mcp__yingce__canvas_get_state", input: {} }),
+      JSON.stringify({ type: "final", sessionId: "s", reason: { kind: "completed" }, text: "完成" }),
+    ],
+  });
+  const adapter = createDshAdapter({ spawn, env: {} });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+
+  // 只有 dsh 一个子进程：没有 YINGCE_MCP_DECLARE_CMD 就没有声明桥。
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(spawn.calls[0].command, "dsh");
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
+});
+
+test("声明通道按行协议写声明并等应答；桥进程先退出则拒绝", async () => {
+  const bridge = fakeBridgeSpawn({ responses: [{ id: 1, ok: true }] });
+  const channel = createDeclarationChannel({ command: "mcp-stdio", args: ["--declare"], env: {}, spawn: bridge.spawn });
+  const response = await channel.declare({ op: "declare", callId: "call-1", tool: "canvas_get_state", arguments: { a: 1 } });
+  assert.deepEqual(response, { id: 1, ok: true });
+  assert.deepEqual(JSON.parse(bridge.written[0]), {
+    id: 1,
+    op: "declare",
+    callId: "call-1",
+    tool: "canvas_get_state",
+    arguments: { a: 1 },
+  });
+  assert.deepEqual(bridge.spawn.calls[0].args, ["--declare"]);
+  await channel.dispose();
+  assert.equal(bridge.child.killSignal, "SIGTERM");
+
+  // 反例：桥进程没应答就退出，声明必须失败（不能静默当成已声明）。
+  const dead = fakeBridgeSpawn({ exitOnStart: true });
+  const deadChannel = createDeclarationChannel({ command: "mcp-stdio", env: {}, spawn: dead.spawn });
+  await assert.rejects(() => deadChannel.declare({ op: "declare", callId: "c", tool: "t", arguments: {} }));
 });
