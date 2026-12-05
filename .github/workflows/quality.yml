@@ -107,6 +107,12 @@ jobs:
             echo "::error::Go files require gofmt. Run gofmt -w on the files listed above."
             exit 1
           fi
+      # 部署档位生成物入库且被前后端同时读：必须与 deploy/profiles/<档位>.json 逐字节一致。
+      # 比对基准取产物自己声明的档位名；提交态偏离 full 且未显式声明时也红。
+      - name: Verify deploy profile generated artifacts
+        if: matrix.shard == 'rest'
+        working-directory: ${{ github.workspace }}
+        run: node scripts/verify-deploy-profile-generated.mjs
       - name: Verify offline installation and inspiration content updates
         if: matrix.shard == 'rest'
         working-directory: ${{ github.workspace }}

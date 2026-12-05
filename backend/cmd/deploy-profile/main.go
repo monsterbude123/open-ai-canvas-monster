@@ -4,10 +4,14 @@
 //
 //	go run ./cmd/deploy-profile -profile personal
 //	go run ./cmd/deploy-profile -profile full
+//	go run ./cmd/deploy-profile -profile full -check
 //
 // 读 deploy/profiles/<profile>.json，写两个产物：
 //   - backend/internal/app/modules_generated.go（后端模块开关表）
 //   - web/src/lib/deploy-modules.generated.ts（前端 define 常量）
+//
+// -check 只校验不写盘：按档案在内存里生成，与磁盘上的两个产物逐字节比对，
+// 不一致时打印差异的模块 key 与文件名并以退出码 1 结束。
 //
 // 同一档位重跑产物逐字节一致：键序固定，内容不含时间戳或版本号。
 package main
@@ -20,6 +24,7 @@ import (
 	"go/format"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -46,15 +51,22 @@ type profileFile struct {
 
 func main() {
 	profile := flag.String("profile", "", "部署档位名，对应 deploy/profiles/<profile>.json")
+	check := flag.Bool("check", false, "只校验磁盘上的两个产物是否与档位档案逐字节一致，不写盘")
 	flag.Parse()
 
-	if err := run(*profile); err != nil {
+	if err := run(*profile, *check); err != nil {
 		fmt.Fprintln(os.Stderr, "deploy-profile:", err)
 		os.Exit(1)
 	}
 }
 
-func run(profile string) error {
+// generatedArtifact 是一件生成物：相对仓库根的路径 + 按档案应生成的内容。
+type generatedArtifact struct {
+	rel     string
+	content []byte
+}
+
+func run(profile string, check bool) error {
 	root, err := resolveRepoRoot()
 	if err != nil {
 		return err
@@ -72,15 +84,24 @@ func run(profile string) error {
 		return err
 	}
 
-	goSource, err := goSource(pf)
+	goBytes, err := goSource(pf)
 	if err != nil {
 		return err
 	}
-	if err := writeGenerated(root, filepath.Join("backend", "internal", "app", "modules_generated.go"), goSource); err != nil {
-		return err
+	tsBytes := tsSource(pf)
+	artifacts := []generatedArtifact{
+		{rel: filepath.Join("backend", "internal", "app", "modules_generated.go"), content: goBytes},
+		{rel: filepath.Join("web", "src", "lib", "deploy-modules.generated.ts"), content: tsBytes},
 	}
-	if err := writeGenerated(root, filepath.Join("web", "src", "lib", "deploy-modules.generated.ts"), tsSource(pf)); err != nil {
-		return err
+
+	if check {
+		return checkGenerated(root, pf, artifacts)
+	}
+
+	for _, artifact := range artifacts {
+		if err := writeGenerated(root, artifact.rel, artifact.content); err != nil {
+			return err
+		}
 	}
 
 	fmt.Printf("档位 %s：\n", pf.Profile)
@@ -264,4 +285,71 @@ func relPath(root, path string) string {
 		return filepath.ToSlash(rel)
 	}
 	return path
+}
+
+// moduleFlagPattern 抓产物里的模块开关项：Go 侧是 "drama": true，TS 侧是 drama: true。
+// 两种产物共用一条正则——诊断差异时只需要「key → 取值」，不需要重写产物格式。
+var moduleFlagPattern = regexp.MustCompile(`"?([A-Za-z_][A-Za-z0-9_]*)"?\s*:\s*(true|false)`)
+
+// checkGenerated 按档案在内存里生成两个产物，与磁盘上的文件逐字节比对：
+// 一致返回 nil，不一致打印差异的模块 key 与文件名并返回错误（调用方以退出码 1 结束）。
+// 它不写盘——门禁跑完不能改工作区。
+func checkGenerated(root string, pf profileFile, artifacts []generatedArtifact) error {
+	fmt.Printf("[check] 档位 %s\n", pf.Profile)
+	var mismatches []string
+	for _, artifact := range artifacts {
+		path := filepath.Join(root, artifact.rel)
+		rel := relPath(root, path)
+		disk, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Printf("[check] %s 不一致：读取失败：%v\n", rel, err)
+			mismatches = append(mismatches, fmt.Sprintf("%s（读取失败：%v）", rel, err))
+			continue
+		}
+		if bytes.Equal(disk, artifact.content) {
+			fmt.Printf("[check] %s 一致\n", rel)
+			continue
+		}
+		keys := differingModuleKeys(disk, pf)
+		if len(keys) > 0 {
+			fmt.Printf("[check] %s 不一致：模块 key 不同：%s\n", rel, strings.Join(keys, "、"))
+			mismatches = append(mismatches, fmt.Sprintf("%s（模块 key 不同：%s）", rel, strings.Join(keys, "、")))
+			continue
+		}
+		fmt.Printf("[check] %s 不一致：内容与档案不同（模块 key 取值一致）\n", rel)
+		mismatches = append(mismatches, fmt.Sprintf("%s（内容与档案不同）", rel))
+	}
+	for _, key := range moduleKeys {
+		fmt.Printf("[check] module %s=%t\n", key, pf.Modules[key])
+	}
+	if len(mismatches) > 0 {
+		return fmt.Errorf("档位 %s 与磁盘产物不一致：%s", pf.Profile, strings.Join(mismatches, "；"))
+	}
+	return nil
+}
+
+// differingModuleKeys 比对磁盘产物与档案的模块取值，返回取值不同的 key（产物中缺失也算）。
+func differingModuleKeys(disk []byte, pf profileFile) []string {
+	flags := parseModuleFlags(disk)
+	var diff []string
+	for _, key := range moduleKeys {
+		got, ok := flags[key]
+		if !ok {
+			diff = append(diff, fmt.Sprintf("%s（产物中缺失）", key))
+			continue
+		}
+		if got != pf.Modules[key] {
+			diff = append(diff, fmt.Sprintf("%s（产物 %t，档案 %t）", key, got, pf.Modules[key]))
+		}
+	}
+	return diff
+}
+
+// parseModuleFlags 从产物内容里取出 key → 取值映射。
+func parseModuleFlags(content []byte) map[string]bool {
+	flags := map[string]bool{}
+	for _, match := range moduleFlagPattern.FindAllStringSubmatch(string(content), -1) {
+		flags[match[1]] = match[2] == "true"
+	}
+	return flags
 }

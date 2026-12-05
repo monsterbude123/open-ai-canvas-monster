@@ -11,3 +11,8 @@ backend/builtin/** text eol=lf
 # 预演说明书按 ```` ```json\n ```` 这类正则取示例块（cloud_agent_previs_manual_test.go），
 # 同样是 CRLF 一进来就取不到块。
 backend/internal/prompts/previs-manual/** text eol=lf
+# 部署档位生成物由 cmd/deploy-profile 写出（固定 LF），门禁又按字节比对产物与档案。
+# Windows autocrlf 把检出变成 CRLF 后，生成器每次重跑都把文件改回 LF，
+# git status 便反复显示 modified（内容 diff 为空）——必须钉 LF。
+backend/internal/app/modules_generated.go text eol=lf
+web/src/lib/deploy-modules.generated.ts text eol=lf

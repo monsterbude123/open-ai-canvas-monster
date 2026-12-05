@@ -105,6 +105,10 @@ const tasks = [];
 const skipped = [];
 const notCovered = ["Payment plugin artifacts（需要 Docker 双架构构建，由 CI 检查）"];
 
+// 部署档位生成物必须与 deploy/profiles 的当前值一致；提交态偏离 full 且未显式声明时也红。
+// 这条不挑改动范围：生成物入库且被前后端同时读，漂移了就是错构建。
+tasks.push({ name: "deploy:profile-generated", cwd: ROOT, cmd: "node", args: ["scripts/verify-deploy-profile-generated.mjs"], weight: 10 });
+
 if ((!options.only || options.only === "web") && (options.all || workflowChanged || changed.some((file) => file === "Dockerfile" || file.startsWith("docker/") || file.includes("inspiration-content")))) {
     tasks.push({ name: "web:inspiration-release", cwd: ROOT, cmd: "go", args: ["test", "-count=1", "./docker/inspiration-release"], env: { GO111MODULE: "off" }, weight: 10 });
 }
