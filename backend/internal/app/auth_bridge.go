@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"yingce/backend/internal/auth"
@@ -124,15 +125,59 @@ func (h authHost) AllowRequest(ctx context.Context, key string, limit int, windo
 	if h.svc == nil {
 		return true, nil
 	}
-	return h.svc.AllowRequest(ctx, key, limit, window)
+	return h.svc.rateLimitAspectFor().AllowRequest(ctx, key, limit, window)
 }
 
 func (h authHost) RequestRetryAfter(ctx context.Context, key string, window time.Duration) time.Duration {
 	if h.svc == nil {
 		return 0
 	}
-	return h.svc.RequestRetryAfter(ctx, key, window)
+	return h.svc.rateLimitAspectFor().RequestRetryAfter(ctx, key, window)
 }
+
+// authHostFor 是鉴权切面（auth.Host）的宿主装配点：
+//   - 显式注入（SetAuthHost）→ 注入值；
+//   - CANVAS_ASPECTS_OFF 含 auth → auth.Noop（切面关闭：不做管理员门禁、不加密、不限流）；
+//   - CANVAS_AUTH_HOST=direct → auth.Direct（第二个完整实现）；
+//   - 缺省 → authHost{svc: s}（现状行为）。
+//
+// 换实现时 auth 与 handler 的调用面零改动。
+func (s *Service) authHostFor() auth.Host {
+	if s == nil {
+		return auth.Noop{}
+	}
+	if s.authHost != nil {
+		return s.authHost
+	}
+	if !aspectEnabled("auth") {
+		return auth.Noop{}
+	}
+	if authHostMode == "direct" {
+		return auth.Direct{
+			Repo:     s.repo,
+			Key:      settingsKeySource{svc: s},
+			Limiter:  s.rateLimitAspectFor(),
+			Bonus:    s.ensureSignupBonus,
+			Referral: s.bindReferral,
+			Activity: s.recordActivity,
+		}
+	}
+	return authHost{svc: s}
+}
+
+// settingsKeySource 把宿主的设置密钥能力适配成 auth.SecretKey：
+// 密钥文件的发布与并发读取逻辑只留在宿主一份，auth 不重复实现。
+type settingsKeySource struct{ svc *Service }
+
+func (k settingsKeySource) SettingsEncryptionKey() ([]byte, error) {
+	if k.svc == nil {
+		return nil, errors.New("存储加密密钥来源未装配")
+	}
+	return k.svc.settingsEncryptionKey()
+}
+
+// SetAuthHost 供测试与受控嵌入方整体替换鉴权 Host 实现。
+func (s *Service) SetAuthHost(host auth.Host) { s.authHost = host }
 
 func (s *Service) authDomain() *auth.Service {
 	if s == nil {
@@ -141,8 +186,8 @@ func (s *Service) authDomain() *auth.Service {
 	if s.auth != nil {
 		return s.auth
 	}
-	domain := auth.New(s.repo, authHost{svc: s}, nil)
-	domain.SetSMSDelivery(s.smsDomain())
+	domain := auth.New(s.repo, s.authHostFor(), nil)
+	s.applyNotifyAspect(domain)
 	return domain
 }
 

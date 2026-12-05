@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -87,14 +88,19 @@ type Service struct {
 	prompts                  *prompts.Service
 	auth                     *auth.Service
 	// authProvider 是认证切面的装配点：默认委托 authDomain()，可整体替换注入。
-	authProvider   AuthProvider
-	sms            *sms.Service
-	canvas         *canvas.Service
-	canvasRealtime *canvas.RealtimeHub
-	workbench      *workbench.Service
-	piRunnerMu     sync.Mutex
-	piRunnerWg     sync.WaitGroup
-	piRunners      map[string]context.CancelFunc
+	authProvider AuthProvider
+	// authHost 是鉴权切面（auth.Host）的显式装配点：nil 时按 authHostFor() 的开关选择实现。
+	authHost auth.Host
+	// notifyAspect / rateLimitAspect 是通知与限流切面的显式装配点：nil 时按切面开关选择实现。
+	notifyAspect    NotifyAspect
+	rateLimitAspect RateLimitAspect
+	sms             *sms.Service
+	canvas          *canvas.Service
+	canvasRealtime  *canvas.RealtimeHub
+	workbench       *workbench.Service
+	piRunnerMu      sync.Mutex
+	piRunnerWg      sync.WaitGroup
+	piRunners       map[string]context.CancelFunc
 	// piRunnerRestarts 记录审批恢复时旧会话仍在收尾的运行，旧会话退出后再启动一次。
 	piRunnerRestarts map[string]struct{}
 	piRunnersClosed  bool
@@ -136,6 +142,30 @@ type Service struct {
 
 const taskWorkerConcurrency = 3
 const taskLogPayloadLimit = 4000
+
+// aspectsOff 是存储 / 鉴权 / 通知 / 限流四个切面共用的唯一开关来源：
+// 环境变量 CANVAS_ASPECTS_OFF（逗号分隔的切面名，如 storage,auth,notify,ratelimit）。
+//
+// 复用仓库既有的 env 开关机制（ENABLE_PROVIDER_PLUGINS / CANVAS_REGISTRATION_ENABLED 同源），
+// 不新增配置表、接口或第二套机制；四个切面共用这一个来源。
+var aspectsOff = parseAspectsOff(os.Getenv("CANVAS_ASPECTS_OFF"))
+
+// authHostMode 是鉴权切面的实现选择：CANVAS_AUTH_HOST=direct 装配 auth.Direct（第二个实现），
+// 缺省装配宿主适配器 authHost（现状行为）。
+var authHostMode = strings.ToLower(strings.TrimSpace(os.Getenv("CANVAS_AUTH_HOST")))
+
+func parseAspectsOff(raw string) map[string]bool {
+	off := map[string]bool{}
+	for _, item := range strings.Split(raw, ",") {
+		if name := strings.ToLower(strings.TrimSpace(item)); name != "" {
+			off[name] = true
+		}
+	}
+	return off
+}
+
+// aspectEnabled 报告某个切面是否处于装配态（未被 CANVAS_ASPECTS_OFF 关掉）。
+func aspectEnabled(name string) bool { return !aspectsOff[name] }
 
 type CreateTaskRequest struct {
 	creationPrepare *creationTaskPreparation
@@ -191,9 +221,10 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.skills = skills.New(service.repo, service.dataDir, service.runWorkerLoop)
 	service.tools = tools.New(service.repo)
 	service.prompts = prompts.New(service.repo, promptAdminGate{svc: service})
-	service.auth = auth.New(service.repo, authHost{svc: service}, nil)
+	service.auth = auth.New(service.repo, service.authHostFor(), nil)
 	service.sms = service.newSMSDomain()
-	service.auth.SetSMSDelivery(service.sms)
+	// 通知切面：把实现装进 auth 既有的两个投递 seam（邮件 / 短信）。
+	service.applyNotifyAspect(service.auth)
 	// 认证切面：默认实现委托既有 authDomain()；替换注入时 handler 调用面零改动。
 	// authProvider 不在此处显式赋值，保持惰性——首次调用经 authProviderFor() 回退到默认实现。
 	service.canvas = canvas.New(service.repo, canvasHost{svc: service})
