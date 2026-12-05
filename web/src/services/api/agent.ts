@@ -173,6 +173,30 @@ export type AgentRunConfig = {
 const AGENT_RUN_CONFIG_KEYS = ["runtime", "agent", "model", "workspace"] as const;
 
 /**
+ * 任务级「执行 Agent」选择——产品面上只有一个概念（REQ-08：指定执行它的 Agent）。
+ * pi = 既有默认链路；dsh = 走 Dramagon 骨架拉起 DSH CLI。
+ * 两者的 runtime 进程 / adapter 解析是后端内部细节，不暴露给用户（D-16：共用同一份配置形状）。
+ */
+export type ExecutionAgent = "pi" | "dsh";
+
+/** 选择器选项：pi = 既有默认链路；dsh = 走 Dramagon 骨架拉起 DSH CLI（需运行环境支持）。 */
+export const EXECUTION_AGENT_OPTIONS = ["pi", "dsh"] as const;
+
+/** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
+
+/** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
+export function executionAgentRunConfig(agent: ExecutionAgent | "" | null | undefined): AgentRunConfig | undefined {
+    switch (agent) {
+        case "pi":
+            return { runtime: "pi" };
+        case "dsh":
+            return { runtime: "dramagon", agent: "dsh" };
+        default:
+            return undefined;
+    }
+}
+
+/**
  * 把面板的选择态收敛成请求里的 `runConfig`。
  *
  * 「自动」态（全未选，或只有空白）返回 `undefined`：调用方据此整字段不发，
