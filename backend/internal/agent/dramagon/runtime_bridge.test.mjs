@@ -316,9 +316,13 @@ test("桥齐备：走桥回调环（/model + /tool），不直连 LLM", async ()
     assert.deepEqual(exits, []);
     // 治理层事件走桥平铺信封；协议层语义只写 stdout。
     const posted = bridge.calls.filter((call) => call.url === "/event").map((call) => call.body.type);
-    assert.ok(posted.includes("message_delta"));
-    assert.ok(posted.includes("tool_call"));
-    assert.ok(posted.includes("tool_result"));
+    assert.deepEqual(posted, ["tool_call", "tool_result"]);
+    // 模型文本治理事件在桥模式不发布：Go 侧模型步是唯一来源，运行时再发一遍
+    // 前端会按不同 messageId 渲染出两个一模一样的助手气泡。
+    for (const kind of ["message_start", "message_delta", "message_end"]) {
+      assert.ok(!posted.includes(kind), `桥模式不得投递 ${kind}`);
+      assert.ok(!kindsOf(events).includes(kind), `桥模式 stdout 不得写 ${kind}`);
+    }
     assert.ok(!posted.includes("settled"), "settled 不得走桥回调");
   } finally {
     await bridge.close();
@@ -381,7 +385,8 @@ test("桥路径 stdout 契约：顶层 message 只在错误事件出现且必须
 test("桥路径治理层事件投递失败：bridge_error、不发 settled", async () => {
   const bridge = await startRouteBridge((call) => {
     if (call.url === "/event") return { status: 500, body: { error: "event sink refused" } };
-    return { body: { text: "你好。", toolCalls: [] } };
+    if (call.url === "/model") return { body: { text: "", toolCalls: [{ id: "call-1", name: "canvas_get_state", arguments: {} }] } };
+    return { body: { content: "{}", isError: false } };
   });
   try {
     const { host, events, exits } = hostWith();
@@ -389,7 +394,8 @@ test("桥路径治理层事件投递失败：bridge_error、不发 settled", asy
 
     const errors = events.filter((event) => event.event === "bridge_error");
     assert.equal(errors.length, 1, `events: ${JSON.stringify(events)}`);
-    assert.match(errors[0].message, /message_start failed with HTTP 500/);
+    // 桥模式不再发文本事件，首个治理层投递是工具步的 tool_call。
+    assert.match(errors[0].message, /tool_call failed with HTTP 500/);
     assert.equal(events.filter((event) => event.event === "settled").length, 0);
     assert.deepEqual(exits, [1]);
   } finally {

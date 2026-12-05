@@ -12,6 +12,8 @@
 //   - 步骤上限用尽后静默收尾 → 用例 5 失败（截断被伪装成完成）。
 //   - 把密钥写进请求体或错误消息 → 用例 6 失败。
 //   - 空工具结果原样回灌 → 用例 7 失败（模型会回空回复）。
+//   - 桥模式仍发 message_start / message_delta / message_end → 用例 8 失败
+//     （Go 侧模型步已是文本权威来源，运行时再发一遍前端会渲染两个相同气泡）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -139,7 +141,7 @@ test("模型步与工具步都经桥回调：/model 请求体照契约，工具�
     ]);
     assert.deepEqual(second[2], { role: "toolResult", toolCallId: "call-1", content: '{"nodes":[{"id":"n1"},{"id":"n2"}]}' });
     // 终局：正常收尾，settled 只写 stdout。
-    assert.deepEqual(kindsOf(events), ["message_start", "message_delta", "message_end", "tool_call", "tool_result", "message_start", "message_delta", "message_end", "settled"]);
+    assert.deepEqual(kindsOf(events), ["tool_call", "tool_result", "settled"]);
     assert.deepEqual(exits, []);
     assert.equal(events.at(-1).payload.entries, 0);
   } finally {
@@ -268,6 +270,37 @@ test("步骤上限用尽：runtime_error、不发 settled（不静默截断）",
     assert.equal(events.filter((event) => event.event === "settled").length, 0, "上限用尽不得伪装成完成");
     assert.equal(bridge.calls.filter((call) => call.url === "/model").length, 2);
     assert.deepEqual(exits, [1]);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("桥模式不发布模型文本治理事件：stdout 与桥都不发 message_start / message_delta / message_end", async () => {
+  const bridge = await startBridge((call, calls) => {
+    if (call.url === "/model") {
+      const step = calls.filter((item) => item.url === "/model").length;
+      return step === 1
+        ? { body: { text: "我先读一下画布。", toolCalls: [{ id: "call-1", name: "canvas_get_state", arguments: {} }] } }
+        : { body: { text: "画布上有 2 个节点。", toolCalls: [] } };
+    }
+    return { body: { content: '{"nodes":[]}', isError: false } };
+  });
+  try {
+    const { events, posted, options } = host();
+    await runBridgeLoop(request(), { ...options, bridge });
+
+    // 模型文本的权威来源是 Go 侧模型步：运行时再发一遍就是第二个来源，
+    // 前端会按不同 messageId 渲染出两个一模一样的助手气泡。
+    const textKinds = ["message_start", "message_delta", "message_end"];
+    for (const kind of textKinds) {
+      assert.equal(events.filter((event) => event.event === kind).length, 0, `stdout 不得发 ${kind}: ${JSON.stringify(events)}`);
+      assert.equal(posted.filter((event) => event.type === kind).length, 0, `桥不得收 ${kind}: ${JSON.stringify(posted)}`);
+    }
+    // 运行时仍有自己才有事实依据的事件要发。
+    assert.deepEqual(posted.map((event) => event.type), ["tool_call", "tool_result"]);
+    // 文本仍然回灌进下一步的上下文（否则工具结果无从配对）。
+    const second = bridge.calls.filter((call) => call.url === "/model")[1].body.messages;
+    assert.equal(second[1].content[0].text, "我先读一下画布。");
   } finally {
     await bridge.close();
   }

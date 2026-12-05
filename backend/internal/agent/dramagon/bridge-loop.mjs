@@ -13,6 +13,15 @@
 //   bridge_error    桥回调失败（网络、非 2xx、响应形状违约）：**不发 settled**
 //   runtime_error   步骤上限用尽等非桥失败：**不发 settled**，不静默截断
 //
+// 桥模式**不发布模型文本治理事件**（message_start / message_delta / message_end，stdout 与
+// 桥都不发）：模型文本的权威来源已经是 Go 侧模型步（/model 桥自己落 assistant_delta /
+// assistant_message），运行时再发一遍就是第二个来源，前端会渲染出两个一模一样的助手气泡
+// （messageId 不同）。运行时在桥模式下只发自己才有事实依据的事件：
+//   tool_call / tool_result  工具步（Go 侧执行器另发 tool_completed 回执）
+//   approval_wait            审批 / 用户输入暂停
+//   settled / bridge_error / runtime_error  协议层终局
+// 非桥的直连 LLM 路径没有 Go 模型步，运行时仍是唯一来源，那里照发不误（见 runtime.mjs）。
+//
 // stdout 契约（contract.go）：顶层只有 event / message / payload；message 只在错误事件里
 // 且必须是字符串。approval_wait 的 reason / approvalId / toolName / callId 是 Go 侧
 // ReadOutput 直接从顶层解的标量字段（全部字符串），其余治理层字段一律进 payload。
@@ -202,8 +211,6 @@ export async function runBridgeLoop(request, { writeEvent, postEvent, bridge, ex
   let settled = false;
   try {
     for (let step = 1; step <= limit; step += 1) {
-      const messageId = `msg-${request?.runId || request?.sessionId || "1"}-${step}`;
-      await publish("message_start", { role: "assistant", messageId });
       const result = await bridgeCall(bridge, "/model", {
         modelId,
         purpose: "conversation",
@@ -217,18 +224,8 @@ export async function runBridgeLoop(request, { writeEvent, postEvent, bridge, ex
         await pause({ reason: typeof result.reason === "string" ? result.reason : "awaiting_approval" });
         return;
       }
-      const text = typeof result.text === "string" ? result.text : "";
-      if (text !== "") {
-        await publish("message_delta", { delta: text, messageId });
-        // messageId 必须与 delta 流一致：宿主据此把整段回复落成 assistant_message，
-        // 前端按同一个 id 定稿流式气泡。
-        await publish("message_end", {
-          messageId,
-          message: { role: "assistant", content: [{ type: "text", text }] },
-          contextUsage: null,
-          usage: result.usage ?? null,
-        });
-      }
+      // 模型文本只回灌进 messages（下一步的上下文），不发布治理事件：Go 侧模型步已经是
+      // 文本的权威来源，运行时再发一遍会让前端渲染出两个相同内容的助手气泡。
       const calls = toolCallsOf(result);
       messages.push(assistantMessage(result, calls));
       if (calls.length === 0) {

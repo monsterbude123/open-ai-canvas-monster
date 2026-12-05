@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// S8 判据的可执行化：用真实影策渠道跑通一次 Agent 任务，并断言三件事——
+// S8 判据的可执行化：用真实影策渠道跑通一次 Agent 任务，并断言四件事——
 //   ① 事件里有 assistant 文本（模型步真的产出了回复）
 //   ② run.spentCredits > 0（计费切面记录到该任务）
 //   ③ 事件里有工具执行回执 tool_completed（工具步真的被执行器执行过）
+//   ④ 同一 run 内没有「文本相同但 messageId 不同」的 assistant 文本事件
+//      （模型文本只有 Go 侧模型步一个来源；运行时再发一遍会让前端渲染两个相同气泡）
 //
 // 模型步与工具步都必须经桥回调（/model + /tool）：直连 LLM 的旧路径不会产生计费，
-// 也不会产生工具回执，所以这三条同时成立才说明执行环走的是桥。
+// 也不会产生工具回执，所以这几条同时成立才说明执行环走的是桥。
 //
 // 环境门：AGENT_E2E=1 才真跑（需要已启动的后端 + 已配置并配价的受管渠道与模型）；
 // 缺省打印 SKIP 并以 0 退出——没有环境的机器上它不是失败。
@@ -92,6 +94,31 @@ function textOf(event) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function messageIdOf(event) {
+  const value = event?.payload?.messageId;
+  return typeof value === "string" ? value : "";
+}
+
+// duplicateTextSources 找出「文本相同但 messageId 不同」的助手文本事件。
+// 模型文本的权威来源是 Go 侧模型步；运行时若再发一遍 message_delta / message_end，
+// 前端会按不同 messageId 渲染出两个一模一样的助手气泡。
+// 判据：按 (文本, messageId) 唯一化后的组数必须等于按文本唯一化后的条数。
+function duplicateTextSources(textEvents) {
+  const pairs = new Set();
+  const texts = new Set();
+  const idsByText = new Map();
+  for (const event of textEvents) {
+    const text = textOf(event);
+    const id = messageIdOf(event);
+    pairs.add(`${id}\u0000${text}`);
+    texts.add(text);
+    if (!idsByText.has(text)) idsByText.set(text, new Set());
+    idsByText.get(text).add(id);
+  }
+  const offenders = [...idsByText.entries()].filter(([, ids]) => ids.size > 1).map(([text, ids]) => `${JSON.stringify(text.slice(0, 40))} → ${[...ids].join(" / ")}`);
+  return { pairCount: pairs.size, textCount: texts.size, offenders };
+}
+
 async function main() {
   await api("/api/auth/login", { method: "POST", body: { username: USERNAME, password: PASSWORD } });
   console.log(`login ok: ${USERNAME}`);
@@ -140,19 +167,24 @@ async function main() {
   const assistantTexts = events.filter((event) => (event.type === "assistant_message" || event.type === "assistant_delta") && textOf(event) !== "");
   const toolReceipts = events.filter((event) => event.type === "tool_completed");
   const spentCredits = Number(run.spentCredits ?? 0);
+  const duplicates = duplicateTextSources(assistantTexts);
+  console.log(`assistant text events: ${assistantTexts.length}（文本 ${duplicates.textCount} 条 / 文本+messageId ${duplicates.pairCount} 组）`);
 
   const failures = [];
-  if (!TERMINAL.has(status)) failures.push(`运行未到终态（status=${status}）`);
+  if (status !== "completed") failures.push(`运行未成功收尾（status=${status}）`);
   if (assistantTexts.length === 0) failures.push("事件里没有 assistant 文本");
   if (!(spentCredits > 0)) failures.push(`run.spentCredits=${spentCredits} 未大于 0：计费切面没有记录到该任务`);
   if (toolReceipts.length === 0) failures.push("事件里没有工具执行回执（tool_completed）");
+  if (duplicates.pairCount !== duplicates.textCount) {
+    failures.push(`同一文本出现多个 messageId（重复来源）：${duplicates.offenders.join("；")}`);
+  }
 
   if (failures.length > 0) {
     console.log(`S8_FAIL ${failures.join("；")}`);
     process.exitCode = 1;
     return;
   }
-  console.log(`S8_OK run=${runId} status=${status} spentCredits=${spentCredits} toolReceipts=${toolReceipts.length} assistantTexts=${assistantTexts.length}`);
+  console.log(`S8_OK run=${runId} status=${status} spentCredits=${spentCredits} toolReceipts=${toolReceipts.length} assistantTexts=${assistantTexts.length} textMessageIds=${duplicates.pairCount}`);
 }
 
 main().catch((error) => {
