@@ -616,6 +616,11 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 			return nil, err
 		}
 	}
+	// 必需工具契约按本 run 的真实可用性收口（见 cloudAgentActionContractForRun）：推导出的
+	// 工具在本 run 不可用（read_only / 工具集不含 / 页面上下文不支持）时不设契约，不给这一轮
+	// 留一个注定失败或随机失败的契约。放在这里是因为 DramaLinked 等服务端推导值到这一步才齐；
+	// 幂等指纹沿用建 run 早期的推导值（cloudAgentActionContractFor），既有重放语义不变。
+	req.ActionContract = cloudAgentActionContractForRun(req)
 	// The policy prompt is the stable provider-cache prefix. Canvas contents are
 	// dynamic run data and must not be embedded in that prefix.
 	_, appearance, err := s.readAppearance()
