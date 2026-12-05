@@ -82,6 +82,22 @@ graph TD
 不认 `message_delta` / `message_end`。翻译集中在 `agentTimelineEvent` 一处；`message_end` 必须带与增量流
 相同的 `messageId`，否则前端按事件 ID 新开一条气泡，与流式气泡重复。
 
+### 桥驱动执行环（生产路径）
+
+桥齐备（`bridgeURL` + `bridgeToken` + `model.id`）时，运行时是**薄循环**，重活都在 Go 侧：
+
+- 模型步 `POST {bridgeURL}/model`：模型流量走 run 上指定的受管渠道，计费切面在这里记账；
+  重试、工具参数纠偏、上下文压缩也都在 Go 侧
+- 工具步 `POST {bridgeURL}/tool`：工具执行、审批、画布写入由 Go 业务执行器统一治理
+- 审批暂停：`/tool` 返回 `pause` 时发 `approval_wait` 并终止本轮，**不发已结算**（审批等待不是失败）
+
+**桥模式下运行时不再发布模型文本治理事件**（`message_start` / `message_delta` / `message_end`）。
+模型文本的权威来源是 Go 侧模型步，它已经产出 `assistant_delta` / `assistant_message`；
+运行时再发一遍会让同一句回复在界面上出现两个气泡（messageId 不同，前端无法去重）。
+桥模式仍由运行时发布的是：工具调用与结果、审批等待、已结算、错误。
+
+无桥时（独立运行形态：e2e / 本地直跑）运行时才是模型文本的唯一来源，此时照发。
+
 ## 适配器注册表
 
 注册表在注册期校验声明与实现的一致性：声明了某项能力却没有对应实现，直接报错且不登记。
