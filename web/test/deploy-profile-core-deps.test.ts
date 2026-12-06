@@ -45,6 +45,22 @@ const DOMAINS: DomainRule[] = [
         namePrefixes: ["team"],
         exclusions: [],
     },
+    {
+        key: "traffic",
+        gate: "__M_TRAFFIC__",
+        dirs: [],
+        // 访问统计域的判定跟判据仪器同口径：文件名以 traffic / site-traffic 开头即属域内。
+        namePrefixes: ["traffic", "site-traffic"],
+        exclusions: [],
+    },
+    {
+        key: "ark",
+        gate: "__M_ARK__",
+        dirs: [],
+        // 方舟域的判定跟判据仪器同口径：文件名以 ark 开头即属域内。
+        namePrefixes: ["ark"],
+        exclusions: [],
+    },
 ];
 
 /** 本票点名的核心文件：逐个断言，缺一个文件都要红。 */
@@ -75,6 +91,24 @@ const OWNED_FILES = [
     "pages/assets/index.tsx",
     "pages/create/index.tsx",
     "pages/settings/profile-pane.tsx",
+    // 02-04：流量组的核心侧文件。流量域的装配点（采集器安装、埋点上报）都改走核心网关
+    // @/lib/workspace-traffic，网关本身也点名——它是核心触达流量域的唯一入口。
+    "application.tsx",
+    "welcome-application.tsx",
+    "lib/workspace-traffic.ts",
+    "pages/canvas/index.tsx",
+    "pages/canvas/use-canvas-project-lifecycle.ts",
+    "pages/create/creation-recent-canvases.tsx",
+    // 02-04：方舟组的核心侧文件。域的客户端与设置页分栏改走核心网关 @/lib/workspace-ark，
+    // 认证角标的纯派生规则归属重划到核心 @/lib/asset-certification（域内实现仍留域内）。
+    "lib/workspace-ark.ts",
+    "lib/asset-certification.ts",
+    "components/canvas/canvas-node-generation.ts",
+    "components/canvas/canvas-node.tsx",
+    "hooks/use-ark-library-reconcile.ts",
+    "pages/assets/asset-library-cards.tsx",
+    "pages/assets/asset-library-panels.tsx",
+    "pages/settings/index.tsx",
 ];
 
 function listSourceFiles(dir: string, depth = 0, out: string[] = []): string[] {
