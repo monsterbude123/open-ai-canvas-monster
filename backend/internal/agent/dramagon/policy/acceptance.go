@@ -37,7 +37,7 @@ func (v Verdict) State() string {
 }
 
 // Valid 返回三态取值是否合法（Accepted 与 NeedsReview 不同时为真）。
-func (v Verdict) Valid() bool { return !(v.Accepted && v.NeedsReview) }
+func (v Verdict) Valid() bool { return !v.Accepted || !v.NeedsReview }
 
 // EventAcceptance 是 Acceptance 的实现：按事件流与结果给 Verdict。
 //
