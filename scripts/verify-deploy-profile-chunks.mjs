@@ -16,16 +16,27 @@
 // ── 判据清单来源（预先声明，不由本票 diff 推导）────────────────────────────────
 // 每个被关域的「域专属路径」由 `.planning/domain-registry.md` 的域名 + `deploy/profiles/*.json`
 // 的模块 key 机械推导：路径任一段（目录名或文件名去扩展名）以域 token 开头，或落在域专属目录前缀下。
-// 排除项与开放项在下方显式登记，不静默丢弃。
+// 排除项与归属更正在下方显式登记，不静默丢弃。
 //
-// ── 三类计数与判定（严格三态，CORE_DEPS > 0 阻断）──────────────────────────────
+// ── 四类计数与判定（严格三态，CORE_DEPS > 0 阻断）──────────────────────────────
 //   域专属缺席数  域专属路径在 full 清单里是入口、在 personal 清单里消失（gating 生效）
 //   真 FAIL 数    域专属路径在 personal 清单里**仍是入口** → DEPLOY_CHUNKS_FAIL（exit 1，真不合格）
 //   CORE_DEPS 数  核心源码 import 了被关域模块 → DEPLOY_CHUNKS_BLOCKED_CORE_DEPS（exit 1）
 //                 （不算通过；按 REQ-02「有跨域耦合的域先接口化再降级」记 gap + 后续票）
-//   真 FAIL = 0 且 CORE_DEPS = 0 → DEPLOY_CHUNKS_OK（exit 0）
-//   判定行同时带「进展」（真 FAIL / 域专属缺席）与「缺口」（CORE_DEPS）两个数，
+//   域源码可达数  personal 配置下，核心源码沿 import 图**能走到的被关域源文件数**
+//                 （不是「域入口缺席」，而是「域源码从核心源码不可达」）
+//   真 FAIL = 0 且 CORE_DEPS = 0 且 域源码可达数 = 0 → DEPLOY_CHUNKS_OK（exit 0）
+//   判定行同时带「进展」（真 FAIL / 域专属缺席）与「缺口」（CORE_DEPS / 域源码可达数）两个数，
 //   以及 full / personal 两次构建的产物字节数（供 02-04 记录体积差值）。
+//
+// ── 域源码可达数的口径（与 CORE_DEPS 同口径）─────────────────────────────────
+// 「可达路径」= 核心源码沿 import 图走到被关域源文件的活边。判活边的规则与 coreDepEdges() 同源：
+//   静态值 import（`import x from "y"`）、裸 `import "y"`、`require("y")`、未被档位闸保护的
+//   动态 import（`import("y")`）都算可达路径；`import type` 类型边在构建期被擦除、不装载域代码，
+//   但仪器对类型边保守计入 CORE_DEPS，为避免两把尺子给出互相矛盾的结论，可达数同样按「算可达」处理。
+//   被档位闸条件展开保护的死分支（导入方是该域的 gate 站点 + 该 specifier 只有动态形态 +
+//   目标源码路径不在 personal 产物清单里）**不算**可达——这正是摇树把该 chunk 删掉的那条分支。
+// 可达数算的是**源文件**（不是边）：同一域文件被多条边指到只算一次。
 //
 // ── 判定行的取法（下游票面必须照此取）────────────────────────────────────────
 // 判定行是**唯一**以 DEPLOY_CHUNKS_ 开头的行，但它**不是末行**：finally 块在其后
@@ -33,7 +44,8 @@
 // 不能取末行，也不能按行号取。
 //
 // ── 分组视图（--scope）────────────────────────────────────────────────────────
-// --scope drama,teams 只判读指定域组：判定行与退出码只反映该组的真 FAIL 与 CORE_DEPS。
+// --scope drama,teams 只判读指定域组：判定行与退出码只反映该组的真 FAIL、CORE_DEPS 与域源码可达数
+// （判据清单段按域组给出该组的域源码可达数）。
 // 不传 --scope 时是全量严格三态——分组视图不放宽判定口径，只缩小判读范围。
 //
 // 环境门：DEPLOY_E2E=1 才真跑（需要 go + bun，会真实改写生成产物并跑两次完整构建）；
@@ -64,6 +76,8 @@ const GO = process.env.DEPLOY_E2E_GO || "go";
 const GENERATED = ["backend/internal/app/modules_generated.go", "web/src/lib/deploy-modules.generated.ts"];
 
 // 域 → 域专属路径规则。来源见文件头；registry 一列为 `.planning/domain-registry.md` 的对应条目。
+// 规则有三类：`dirs`（目录前缀）、`namePrefixes`（文件名/目录名的域前缀）、`paths`（逐个文件点名的
+// 显式路径清单——用来登记「不在域目录里、也不带域前缀」的域文件）。`paths` 最具体，优先于前两类。
 const DOMAIN_RULES = {
   drama: { dirs: ["src/pages/projects/"], namePrefixes: ["drama"], registry: "短剧（interface-first，internal/production）" },
   ecommerce: { dirs: [], namePrefixes: ["ecommerce"], registry: "电商 / 电商目录 / 电商知识 / 电商技能（interface-first）" },
@@ -72,7 +86,15 @@ const DOMAIN_RULES = {
   traffic: { dirs: [], namePrefixes: ["traffic", "site-traffic"], registry: "访问统计 + 站点流量（leaf）" },
   ark: { dirs: [], namePrefixes: ["ark"], registry: "方舟资产（interface-first）" },
   poselib: { dirs: [], namePrefixes: ["pose-library", "poselib"], registry: "姿势库（leaf，01-10 已移出）" },
-  inspiration: { dirs: [], namePrefixes: ["inspiration-feed", "inspirationFeed"], registry: "灵感（leaf，01-10 已移出）" },
+  // 灵感域（B4 归属裁决）：域分两半。可摘半 = 灵感大厅页面 + 它的专属 store / service；
+  // core 半 = src/lib/inspirations/（目录 / 每日排序 / 解析），创作页直接依赖，任何档位都必须装，
+  // 因此**不**登记进域路径——登记了会把创作页打断。
+  inspiration: {
+    dirs: ["src/pages/inspirations/"],
+    paths: ["src/stores/use-inspiration-store.ts", "src/services/inspiration-catalog.ts"],
+    namePrefixes: ["inspiration-feed", "inspirationFeed"],
+    registry: "灵感（leaf，后端叶子域已移出；前端可摘半＝灵感大厅页面 + 专属 store/service，core 半 lib/inspirations/ 常驻）",
+  },
 };
 const MODULE_KEYS = Object.keys(DOMAIN_RULES);
 
@@ -95,14 +117,6 @@ const EXCLUSIONS = [
     prefix: "src/i18n/messages/areas/ecommerce/",
     module: "ecommerce",
     reason: "同 drama：i18n 区域文案目录属核心 i18n 设施，随核心常驻的只有文案字典（约 1.2KB 源码）；D-29",
-  },
-];
-
-// 开放项：归属说不清，既不 gate 也不计入任何计数，单列汇报待主上下文裁决。
-const OPEN_ITEMS = [
-  {
-    prefix: "src/pages/inspirations/",
-    note: "灵感大厅读静态目录 @/services/inspiration-catalog；registry 的「灵感」域是 internal/inspirations（inspiration_feed，01-10 已移出），未登记前端 pages/inspirations 的归属 → 待裁决，本脚本不 gate、不计入",
   },
 ];
 
@@ -247,14 +261,14 @@ function excluded(rel) {
   return EXCLUSIONS.find((item) => rel.startsWith(item.prefix)) || null;
 }
 
-function openItem(rel) {
-  return OPEN_ITEMS.find((item) => rel.startsWith(item.prefix)) || null;
-}
-
 function domainOf(rel) {
   if (excluded(rel)) return null;
   const segments = rel.split("/");
   const base = segments[segments.length - 1].replace(/\.(tsx?|css)$/, "");
+  // 显式路径清单最具体，先于目录前缀与文件名前缀。
+  for (const [key, rule] of Object.entries(DOMAIN_RULES)) {
+    if (rule.paths?.some((path) => rel === path)) return key;
+  }
   for (const [key, rule] of Object.entries(DOMAIN_RULES)) {
     if (rule.dirs.some((dir) => rel.startsWith(dir))) return key;
   }
@@ -367,6 +381,42 @@ function coreDepEdges(personalEntries) {
   return { edges, gated };
 }
 
+/**
+ * 域源码可达数：personal 配置下，核心源码沿 import 图能走到的被关域源文件。
+ * 活边判据与 coreDepEdges() 同源（见文件头「域源码可达数的口径」）：静态值 import、裸 import、
+ * require、未被档位闸保护的动态 import 都算活边；被档位闸条件展开保护的死分支不算。
+ * 返回值是被关域源文件路径的集合（同一文件被多条边指到只算一次）。
+ */
+function domainReachableFiles(personalEntries) {
+  const reachable = new Set();
+  const visited = new Set();
+  const queue = [];
+  for (const rel of allSourceFiles) {
+    if (domainPathSet.has(rel)) continue; // 起点是核心源码
+    visited.add(rel);
+    queue.push(rel);
+  }
+  while (queue.length > 0) {
+    const rel = queue.shift();
+    const code = readFileSync(join(repoRoot, "web", rel), "utf8");
+    for (const spec of specifiersOf(code)) {
+      const target = resolveSpecifier(rel, spec);
+      if (!target || visited.has(target)) continue;
+      const module = domainOf(target);
+      if (module) {
+        const forms = importForms(code, spec);
+        const gateSite = gateSites.get(rel)?.has(module) ?? false;
+        const deadBranch = gateSite && forms.dynamic && !forms.staticValue && !personalEntries.has(target);
+        if (deadBranch) continue; // 死分支：域关闭时不装载，既不可达也不往下走
+        reachable.add(target);
+      }
+      visited.add(target);
+      queue.push(target);
+    }
+  }
+  return reachable;
+}
+
 // ── 主流程 ────────────────────────────────────────────────────────────────────
 
 const backups = new Map();
@@ -406,25 +456,27 @@ try {
 
     console.log("");
     console.log("── 判据清单（预先声明，来源 .planning/domain-registry.md + deploy/profiles）──");
+    const reachableFiles = domainReachableFiles(personal.entries);
+    const reachableByDomain = new Map();
+    for (const rel of reachableFiles) {
+      const key = domainOf(rel);
+      if (!key) continue;
+      if (!reachableByDomain.has(key)) reachableByDomain.set(key, []);
+      reachableByDomain.get(key).push(rel);
+    }
+    const scopedReachable = [...reachableFiles].filter((rel) => scopeKeys.includes(domainOf(rel)));
     for (const key of scopeKeys) {
       const paths = domainPaths.filter((rel) => domainOf(rel) === key);
       const entries = paths.filter((rel) => full.entries.has(rel));
       const gone = entries.filter((rel) => !personal.entries.has(rel));
       const left = entries.filter((rel) => personal.entries.has(rel));
-      console.log(`  ${key}（${DOMAIN_RULES[key].registry}）：域专属路径 ${paths.length}，其中 full 清单入口 ${entries.length}，personal 缺席 ${gone.length}，personal 仍在 ${left.length}`);
+      console.log(`  ${key}（${DOMAIN_RULES[key].registry}）：域专属路径 ${paths.length}，其中 full 清单入口 ${entries.length}，personal 缺席 ${gone.length}，personal 仍在 ${left.length}，域源码可达数 ${(reachableByDomain.get(key) ?? []).length}`);
       for (const rel of left) console.log(`      仍在产物：${rel}`);
     }
     console.log("── 排除项（token 撞名但归属另有其域）──");
     for (const item of EXCLUSIONS) {
       const hits = allSourceFiles.filter((rel) => rel.startsWith(item.prefix));
       console.log(`  ${item.prefix}（${hits.length} 个文件，不计入 ${item.module}）：${item.reason}`);
-    }
-    console.log("── 开放项（归属说不清，不 gate 不计入，待裁决）──");
-    for (const item of OPEN_ITEMS) {
-      const hits = allSourceFiles.filter((rel) => rel.startsWith(item.prefix));
-      const inPersonal = hits.filter((rel) => personal.entries.has(rel));
-      console.log(`  ${item.prefix}（${hits.length} 个文件，personal 清单入口 ${inPersonal.length}）：${item.note}`);
-      for (const rel of inPersonal) console.log(`      personal 仍在：${rel}`);
     }
     console.log("── 核心依赖被关域模块（CORE_DEPS，阻断项）──");
     if (edges.length === 0) {
@@ -438,10 +490,16 @@ try {
     }
     console.log(`── gate 站点动态 import（gate 站点 + 纯动态 import + 目标不在 personal 清单，不计入 CORE_DEPS）：${gated.length} 条 ──`);
     for (const edge of gated) console.log(`  [${edge.module}] gate 站点 ${edge.core} → ${edge.domain}`);
+    console.log("── 域源码可达数（personal 配置下核心沿 import 图可达的被关域源文件，阻断项）──");
+    if (scopedReachable.length === 0) {
+      console.log("  无：核心源码够不到任何被关域源文件");
+    } else {
+      for (const rel of scopedReachable) console.log(`  [${domainOf(rel)}] ${rel}`);
+    }
     console.log("");
 
     const realFail = stillPresent.length + appearedOnlyInPersonal.length;
-    console.log(`域专属缺席数 ${absent.length} / 真 FAIL 数 ${realFail} / CORE_DEPS 数 ${edges.length}（scope=${scopeLabel}）`);
+    console.log(`域专属缺席数 ${absent.length} / 真 FAIL 数 ${realFail} / CORE_DEPS 数 ${edges.length} / 域源码可达数 ${scopedReachable.length}（scope=${scopeLabel}）`);
 
     const realFailReasons = [];
     if (stillPresent.length > 0) realFailReasons.push(`域专属入口仍在 personal 产物：${stillPresent.join(" ")}`);
@@ -457,19 +515,24 @@ try {
     const progressNote =
       realFail === 0 ? `真FAIL=0（域专属入口全部缺席 ${absent.length} 个${absent.includes(DRAMA_PREVIS) ? `，含 ${DRAMA_PREVIS}` : ""}）` : `真FAIL=${realFail}（${realFailReasons.join("；")}）`;
     const gapNote = edges.length > 0 ? `CORE_DEPS=${edges.length}（核心依赖被关域模块，需接口化/归属重划，后续票）` : "CORE_DEPS=0（无核心依赖残留）";
+    // 域源码可达数：域入口缺席之外的第二道口径——域源码从核心源码不可达。
+    const reachNote =
+      scopedReachable.length > 0
+        ? `域源码可达数=${scopedReachable.length}（核心沿 import 图可达的被关域源文件：${scopedReachable.slice(0, 10).join(" ")}${scopedReachable.length > 10 ? " …" : ""}）`
+        : "域源码可达数=0（personal 配置下核心源码够不到任何被关域源文件）";
     const driftNote = driftReasons.length > 0 ? ` ${driftReasons.join("；")}` : "";
     const scopeNote = `scope=${scopeLabel}`;
     // 产物体积：full 与 personal 两次构建的 dist 字节数，供 02-04 记录体积差值。
     const sizeNote = `产物字节 full=${full.distBytes} personal=${personal.distBytes}（差 ${personal.distBytes - full.distBytes}）`;
 
     if (realFailReasons.length > 0 || driftReasons.length > 0) {
-      console.log(`DEPLOY_CHUNKS_FAIL ${scopeNote} ${progressNote} ${gapNote}${driftNote} ${sizeNote}`);
+      console.log(`DEPLOY_CHUNKS_FAIL ${scopeNote} ${progressNote} ${gapNote} ${reachNote}${driftNote} ${sizeNote}`);
       exitCode = 1;
-    } else if (edges.length > 0) {
-      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS ${scopeNote} ${progressNote} ${gapNote} ${sizeNote}`);
+    } else if (edges.length > 0 || scopedReachable.length > 0) {
+      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote}`);
       exitCode = 1;
     } else {
-      console.log(`DEPLOY_CHUNKS_OK ${scopeNote} ${progressNote} ${gapNote} ${sizeNote}`);
+      console.log(`DEPLOY_CHUNKS_OK ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote}`);
     }
   }
 } catch (error) {

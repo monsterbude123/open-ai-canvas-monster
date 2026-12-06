@@ -3,7 +3,13 @@
 // 静态值 import、import type 类型边、动态 import 三种形态都算边，只查静态 import 会漏掉残留类型边）；
 // 产物里 chunk 是否真缺席由判据脚本的 personal 构建判定。
 //
-// 扩展方式（02-04 / 02-10 等后续票）：在 DOMAINS 里加一条域规则（gate 常量、目录、前缀、排除项），
+// 域源码可达数（与判据脚本的同名计数同口径）：核心源码沿 import 图能走到的被关域源文件数。
+// 静态值 import、裸 import、require、未被档位闸保护的动态 import 都算活边；
+// 被档位闸条件展开保护的死分支（导入方带该域档位常量 + 该 specifier 只有动态形态）不算可达。
+// 判据脚本的那一版还要多一条「目标不在 personal 产物清单里」，那是构建期事实，源码级守卫拿不到；
+// 两把尺子在这一条上不等价，但方向一致：源码级可达数为 0 是构建级可达数为 0 的必要条件。
+//
+// 扩展方式（02-04 / 02-10 等后续票）：在 DOMAINS 里加一条域规则（gate 常量、目录、前缀、显式路径、排除项），
 // 把该域点名的核心文件加进 OWNED_FILES，其余断言自动覆盖新域。
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -24,6 +30,8 @@ type DomainRule = {
     dirs: string[];
     /** 文件名或目录名的域前缀。 */
     namePrefixes: string[];
+    /** 逐个点名的显式路径清单：登记「不在域目录里、也不带域前缀」的域文件。最具体，优先于前两类。 */
+    paths: string[];
     /** 路径 token 撞域名但归属另有其域的显式排除项。 */
     exclusions: string[];
 };
@@ -36,6 +44,7 @@ const DOMAINS: DomainRule[] = [
         namePrefixes: ["drama"],
         // i18n 区域文案目录属核心 i18n 设施（裁决见 .planning/02-CONTEXT.md D-29）。
         exclusions: ["i18n/messages/areas/drama/"],
+        paths: [],
     },
     {
         key: "teams",
@@ -44,6 +53,7 @@ const DOMAINS: DomainRule[] = [
         // 团队域的判定跟判据仪器同口径：文件名或目录名以 team 开头即属域内。
         namePrefixes: ["team"],
         exclusions: [],
+        paths: [],
     },
     {
         key: "traffic",
@@ -52,6 +62,7 @@ const DOMAINS: DomainRule[] = [
         // 访问统计域的判定跟判据仪器同口径：文件名以 traffic / site-traffic 开头即属域内。
         namePrefixes: ["traffic", "site-traffic"],
         exclusions: [],
+        paths: [],
     },
     {
         key: "ark",
@@ -60,6 +71,17 @@ const DOMAINS: DomainRule[] = [
         // 方舟域的判定跟判据仪器同口径：文件名以 ark 开头即属域内。
         namePrefixes: ["ark"],
         exclusions: [],
+        paths: [],
+    },
+    {
+        key: "inspiration",
+        gate: "__M_INSPIRATION__",
+        // 灵感域的可摘半：灵感大厅页面 + 它的专属 store / service（B4 归属裁决）。
+        // core 半 lib/inspirations/ 任何档位都装，**不**登记进来——登记了会把创作页打断。
+        dirs: ["pages/inspirations/"],
+        namePrefixes: [],
+        exclusions: [],
+        paths: ["stores/use-inspiration-store.ts", "services/inspiration-catalog.ts"],
     },
 ];
 
@@ -130,8 +152,12 @@ const sourceFiles = listSourceFiles(SRC_ROOT);
 const relOf = (file: string) => relative(SRC_ROOT, file).split("\\").join("/");
 const fileSet = new Set(sourceFiles.map(relOf));
 
-/** 与判据脚本同口径：目录优先，其次文件名，最后目录名。 */
+/** 与判据脚本同口径：显式路径清单最具体，目录其次，文件名再次，最后目录名。 */
 function domainOf(rel: string): DomainRule | null {
+    for (const rule of DOMAINS) {
+        if (rule.exclusions.some((prefix) => rel.startsWith(prefix))) continue;
+        if (rule.paths.some((path) => rel === path)) return rule;
+    }
     for (const rule of DOMAINS) {
         if (rule.exclusions.some((prefix) => rel.startsWith(prefix))) continue;
         if (rule.dirs.some((dir) => rel.startsWith(dir))) return rule;
@@ -189,19 +215,20 @@ function importForms(code: string, spec: string) {
 type Edge = {
     core: string;
     target: string;
-    domain: string;
+    /** 目标所属域规则；目标不是域文件时为 null（可达数要走完整 import 图，用得上）。 */
+    rule: DomainRule | null;
+    domain: string | null;
     dynamic: boolean;
     staticValue: boolean;
     typeOnly: boolean;
     gateSite: boolean;
 };
 
-/** 核心文件指向被关域模块的全部 import 边（动态与静态都收）。 */
-function collectEdges(): Edge[] {
+/** 全部 import 边（源文件是不是域文件都收：可达数要沿完整 import 图走）。 */
+function collectGraph(): Edge[] {
     const edges: Edge[] = [];
     for (const file of sourceFiles) {
         const core = relOf(file);
-        if (domainOf(core)) continue;
         const code = readFileSync(file, "utf8");
         const specs = new Set<string>();
         for (const pattern of IMPORT_PATTERNS) {
@@ -213,23 +240,66 @@ function collectEdges(): Edge[] {
             const target = resolveSpecifier(core, spec);
             if (!target) continue;
             const rule = domainOf(target);
-            if (!rule) continue;
-            const forms = importForms(code, spec);
+            const forms = rule ? importForms(code, spec) : { dynamic: false, staticValue: false, typeOnly: false };
             edges.push({
                 core,
                 target,
-                domain: rule.key,
+                rule,
+                domain: rule ? rule.key : null,
                 dynamic: forms.dynamic,
                 staticValue: forms.staticValue,
                 typeOnly: forms.typeOnly,
-                gateSite: code.includes(rule.gate),
+                gateSite: rule ? code.includes(rule.gate) : false,
             });
         }
     }
     return edges;
 }
 
-const edges = collectEdges();
+const graph = collectGraph();
+/** 核心文件指向被关域模块的全部 import 边（动态与静态都收；域内部互引不算核心依赖）。 */
+const edges = graph.filter((edge) => edge.rule !== null && domainOf(edge.core) === null);
+
+/**
+ * 域源码可达数（与判据脚本同口径）：核心源码沿 import 图能走到的被关域源文件。
+ * 活边判据：静态值 import、裸 import、require、未被档位闸保护的动态 import 都算活边；
+ * 被档位闸条件展开保护的死分支（导入方是该域 gate 站点 + 该 specifier 只有动态形态）不算可达。
+ */
+function reachableDomainFiles(): Map<string, string[]> {
+    const reachable = new Map<string, string[]>();
+    const bySource = new Map<string, Edge[]>();
+    for (const edge of graph) {
+        const bucket = bySource.get(edge.core) ?? [];
+        bucket.push(edge);
+        bySource.set(edge.core, bucket);
+    }
+    const visited = new Set<string>();
+    const queue: string[] = [];
+    for (const file of sourceFiles) {
+        const core = relOf(file);
+        if (domainOf(core)) continue;
+        visited.add(core);
+        queue.push(core);
+    }
+    while (queue.length > 0) {
+        const core = queue.shift()!;
+        for (const edge of bySource.get(core) ?? []) {
+            if (visited.has(edge.target)) continue;
+            if (edge.rule) {
+                const deadBranch = edge.gateSite && edge.dynamic && !edge.staticValue;
+                if (deadBranch) continue; // 死分支：域关闭时不装载，既不可达也不往下走
+                const bucket = reachable.get(edge.rule.key) ?? [];
+                bucket.push(edge.target);
+                reachable.set(edge.rule.key, bucket);
+            }
+            visited.add(edge.target);
+            queue.push(edge.target);
+        }
+    }
+    return reachable;
+}
+
+const reachableByDomain = reachableDomainFiles();
 
 /** 计数边：静态值 import 或类型边——判据脚本会把它们算进 CORE_DEPS。 */
 function countedEdges(list: Edge[]) {
@@ -255,6 +325,10 @@ for (const rule of DOMAINS) {
         );
     });
 
+    test(`${rule.key} 域：域源码可达数为 0（核心沿 import 图够不到该域任何源文件）`, () => {
+        assert.deepEqual((reachableByDomain.get(rule.key) ?? []).slice().sort(), [], "核心沿 import 图能走到该域的源文件：这些文件在 personal 档位下仍会被核心装载");
+    });
+
     for (const owned of OWNED_FILES) {
         test(`${rule.key} 域：${owned} 不再静态依赖被关域模块`, () => {
             const own = edges.filter((edge) => edge.core === owned && edge.domain === rule.key);
@@ -267,6 +341,11 @@ for (const rule of DOMAINS) {
         });
     }
 }
+
+test("域源码可达数：全域加起来是 0", () => {
+    const all = [...reachableByDomain.entries()].flatMap(([key, files]) => files.map((file) => `${key}:${file}`));
+    assert.deepEqual(all.sort(), [], "personal 档位下核心源码仍够得到被关域的源文件");
+});
 
 test("被关域的动态 import 站点都带档位常量", () => {
     for (const edge of edges.filter((item) => item.dynamic)) {
