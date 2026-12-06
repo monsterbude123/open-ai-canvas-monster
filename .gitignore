@@ -58,8 +58,6 @@ docs/public/images/*
 !docs/public/images/channel-website-groups.png
 !docs/public/images/channel-batch-configuration.png
 !docs/public/images/canvas-image-version-ratio.png
-!docs/public/images/agent-canvas-answer.png
-!docs/public/images/image-generation-krea2.png
 .env*
 !.env.example
 data/
