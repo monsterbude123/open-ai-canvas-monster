@@ -82,7 +82,9 @@ class BridgeEventError extends BridgeFailure {}
 // bridgeOf 从请求里解析宿主回调端点（Go 侧 Run 注入 bridgeURL / bridgeToken）。
 // 两个字段要么都缺（没有回调面，治理层事件只写 stdout），要么都是非空字符串；
 // 只给一半是协议违约，直接抛错响亮失败，绝不静默当成「没有回调面」。
-function bridgeOf(request) {
+//
+// 导出给 DSH 入口复用：adapter 形态的事件也经这条宿主事件入口投递（同一套 URL 与鉴权头）。
+export function bridgeOf(request) {
   const url = request.bridgeURL;
   const token = request.bridgeToken;
   const absent = (value) => value === undefined || value === null;
@@ -97,7 +99,9 @@ function bridgeOf(request) {
 // 宿主按平铺 {type, ...} 读，不是 {type, data}；鉴权是 bearer token。
 // 失败必须响亮：回复送不到用户手里比本轮失败更糟，所以网络错误与非 2xx 都抛
 // BridgeEventError，由调用方转成 bridge_error 并终止（不发 settled）。
-async function postBridgeEvent(bridge, type, fields) {
+//
+// 导出给 DSH 入口复用：adapter 形态的事件走同一条投递通路（URL、鉴权头、载荷形状逐字对齐）。
+export async function postBridgeEvent(bridge, type, fields) {
   let response;
   try {
     response = await fetch(`${bridge.url}/event`, {

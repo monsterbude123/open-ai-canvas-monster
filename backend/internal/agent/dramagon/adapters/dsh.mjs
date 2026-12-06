@@ -183,6 +183,88 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// ── 宿主事件入口的投影面（D-30）────────────────────────────────────────────────
+// adapter 形态的契约事件经**宿主事件入口**（桥回调面那条 HTTP 通路）投递到 Go 侧，
+// 不扩 ReadOutput 的 stdout 语义：事件 handler 在 app 层，runtime 层不能反向依赖它；
+// 工具闸与审批闸也都在入口那条路上。
+//
+// 宿主入口只认这些平铺形状（照 Go 侧 cloud_agent_pi_bridge.go 的 handler）：
+//   message_start  {role, messageId}
+//   message_delta  {delta, messageId}
+//   message_end    {role, messageId, message: {role, content: [{type, text}]}}
+//   error / approval_wait
+// 形状差异在 Node 侧消化，Go 侧 handler 不改。
+
+// dshMessageId 是 adapter 形态的助手消息身份：由 adapter 自己生成（D-30），Go 侧不生成、
+// 不猜测、不合并。形状与桥环一致——一个 messageId 对应一条助手消息（前端气泡按它定稿），
+// 同一轮的多条 assistant 消息归到同一个 id。
+export function dshMessageId(runId, turn) {
+  const id = String(runId ?? "").trim();
+  const index = Number.isInteger(turn) && turn > 0 ? turn : 0;
+  return `dsh-${id}-${index}`;
+}
+
+// dshEntryEvents 把 adapter 投影出的契约事件翻译成宿主事件入口要的平铺事件。
+//
+// 投影出来的载荷仍是 DSH 原生事件（契约顶层只有 event / message / payload），所以正文按
+// 原生字段取：text 事件才是模型正文，thinking 是推理（桥环形态也不把它当模型正文发）。
+//
+// 只产出宿主入口认的事件：协议层语义（settled / runtime_error / bridge_error）仍只写 stdout，
+// 那是 ReadOutput 的控制语义，不是事件流。
+export function dshEntryEvents(projected, options = {}) {
+  const runId = String(options.runId ?? "");
+  const entries = [];
+  let messageId = "";
+  let texts = [];
+  for (const event of Array.isArray(projected) ? projected : []) {
+    if (!event || typeof event !== "object") continue;
+    const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+    if (event.event === "message_start") {
+      const turn = Number.isInteger(payload.turn) ? payload.turn : 0;
+      messageId = dshMessageId(runId, turn);
+      texts = [];
+      entries.push({ type: "message_start", fields: { role: "assistant", messageId } });
+      continue;
+    }
+    if (event.event === "message_delta") {
+      // 推理不是模型正文：桥环形态也不发它（它只进助手消息的 thinking 分片）。
+      if (payload.type !== "text" || messageId === "") continue;
+      const delta = typeof payload.text === "string" ? payload.text : "";
+      if (delta === "") continue;
+      texts.push(delta);
+      entries.push({ type: "message_delta", fields: { delta, messageId } });
+      continue;
+    }
+    if (event.event === "message_end") {
+      if (messageId === "") continue;
+      entries.push({
+        type: "message_end",
+        fields: {
+          role: "assistant",
+          messageId,
+          message: { role: "assistant", content: [{ type: "text", text: texts.join("") }] },
+        },
+      });
+      texts = [];
+      continue;
+    }
+    if (event.event === "error") {
+      const detail = readPath(payload, "error.message");
+      const fallback = typeof payload.result === "string" ? payload.result : "";
+      entries.push({ type: "error", fields: { error: typeof detail === "string" && detail !== "" ? detail : fallback } });
+      continue;
+    }
+    if (event.event === "approval_wait") {
+      const fields = {};
+      for (const key of ["reason", "approvalId", "toolName", "callId"]) {
+        if (typeof payload[key] === "string" && payload[key] !== "") fields[key] = payload[key];
+      }
+      entries.push({ type: "approval_wait", fields });
+    }
+  }
+  return entries;
+}
+
 // ── 影策 MCP 声明通道 ────────────────────────────────────────────────────────
 // DSH 的模型自己声明工具调用（NDJSON 的 tool_call 事件），而 Go 侧 MCP 执行闸要求
 // 「必须指向已声明的待执行调用」。adapter 正是观察到这些事件的一侧，所以由它把

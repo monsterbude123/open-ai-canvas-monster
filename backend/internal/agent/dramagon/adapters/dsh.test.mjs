@@ -23,11 +23,14 @@ import {
   createDshAdapter,
   dshAdapter,
   dshChildEnv,
+  dshEntryEvents,
+  dshMessageId,
   mcpDeclarationOf,
   mcpToolNameOf,
   missingRuntimeFacts,
   parseDshVersion,
 } from "./dsh.mjs";
+import { BridgeFailure } from "../bridge-loop.mjs";
 import { CAPABILITIES, createRegistry, listAdapters, registerAdapter, resolveAdapter } from "./registry.mjs";
 
 // 本次 run 的运行期事实（Go 侧每次 run 注入的八项）：profile 只声明拓扑，值全部
@@ -894,4 +897,97 @@ test("DSH 执行体入口：点了名 adapter 先跑它，没点名仍走桥环"
   assert.ok(bridgeCalls.length > 0, "没点名 adapter 时必须仍然走桥环");
 
   server.close();
+});
+
+// ── 宿主事件入口的投递面（票 02-16 / D-30）──────────────────────────────────
+// adapter 形态的契约事件经宿主事件入口（桥回调面那条 HTTP 通路）投递到 Go 侧；
+// messageId 由 adapter 自己生成；形状差异在 Node 侧消化，Go 侧 handler 不改。
+
+// 一条 DSH 原生事件流投影出来的契约事件（照 adapters/dsh.mjs 的投影结果）。
+function projectedTurn() {
+  return [
+    { event: "message_start", payload: { type: "status", phase: "turn_start", turn: 1 } },
+    { event: "message_delta", payload: { type: "thinking", text: "先看配置" } },
+    { event: "message_delta", payload: { type: "text", text: "完成" } },
+    { event: "message_end", payload: { type: "status", phase: "turn_end", turn: 1 } },
+    { event: "settled", payload: { type: "final", sessionId: "s1", reason: { kind: "completed" }, text: "完成" } },
+  ];
+}
+
+test("dshEntryEvents 把契约事件翻译成宿主入口要的平铺形状，messageId 由 adapter 自己生成", () => {
+  const entries = dshEntryEvents(projectedTurn(), { runId: "run-9" });
+  // settled 是协议层语义（ReadOutput 的控制语义），不当事件投出去。
+  assert.deepEqual(entries.map((entry) => entry.type), ["message_start", "message_delta", "message_end"]);
+  // 载荷与 Go 侧 handler 逐字对齐：不多带字段，也不缺字段。
+  assert.deepEqual(entries[0].fields, { role: "assistant", messageId: "dsh-run-9-1" });
+  assert.deepEqual(entries[1].fields, { delta: "完成", messageId: "dsh-run-9-1" });
+  assert.deepEqual(entries[2].fields, {
+    role: "assistant",
+    messageId: "dsh-run-9-1",
+    message: { role: "assistant", content: [{ type: "text", text: "完成" }] },
+  });
+  // 推理不是模型正文：桥环形态也不把它当模型正文发。
+  assert.equal(entries.filter((entry) => entry.fields.delta === "先看配置").length, 0);
+  // messageId 形状与桥环一致（一个 id 对应一条助手消息，同一轮的多条消息归同一个 id）。
+  assert.equal(dshMessageId("run-9", 1), "dsh-run-9-1");
+  assert.equal(dshMessageId("run-9", 2), "dsh-run-9-2");
+  // 反例：没有轮次就不产出事件（messageId 为空会让前端开一个空气泡）。
+  assert.deepEqual(dshEntryEvents([{ event: "message_delta", payload: { type: "text", text: "孤儿" } }], { runId: "run-9" }), []);
+});
+
+test("DSH 入口把 adapter 的契约事件投到宿主事件入口（URL、鉴权头、载荷形状逐字对齐）", async () => {
+  const posted = [];
+  const adapter = {
+    name: "dsh",
+    contractVersion: 1,
+    capabilities: ["events", "run"],
+    project: (raw) => ({ event: "message_delta", payload: raw }),
+    async run(request, emit) {
+      for (const event of projectedTurn()) emit(event);
+    },
+  };
+  const host = createDshRuntime({
+    adapter,
+    postEvent: async (bridge, type, fields) => {
+      posted.push({ bridge, type, fields });
+      return { ok: true };
+    },
+    emit: () => {},
+    exit: () => {},
+  });
+  await host.handleLine(
+    JSON.stringify({ prompt: "hi", runId: "run-1", bridgeURL: "http://127.0.0.1:9", bridgeToken: "t".repeat(64) }),
+  );
+
+  assert.deepEqual(posted.map((item) => item.type), ["message_start", "message_delta", "message_end"]);
+  assert.deepEqual(posted[0].fields, { role: "assistant", messageId: "dsh-run-1-1" });
+  assert.deepEqual(posted[2].fields.message, { role: "assistant", content: [{ type: "text", text: "完成" }] });
+  // 走的就是宿主事件入口那条通路：URL 与 bearer 由既有实现拼，DSH 入口只复用不重写。
+  assert.equal(posted[0].bridge.url, "http://127.0.0.1:9");
+  assert.equal(posted[0].bridge.token, "t".repeat(64));
+});
+
+test("宿主事件入口投递失败时响亮失败，不静默当成「模型没说话」", async () => {
+  const adapter = {
+    name: "dsh",
+    contractVersion: 1,
+    capabilities: ["events", "run"],
+    project: (raw) => ({ event: "message_delta", payload: raw }),
+    async run(request, emit) {
+      emit({ event: "message_start", payload: { type: "status", phase: "turn_start", turn: 1 } });
+    },
+  };
+  const host = createDshRuntime({
+    adapter,
+    postEvent: async () => {
+      throw new BridgeFailure("宿主事件入口不可达");
+    },
+    emit: () => {},
+    exit: () => {},
+  });
+  // 反例：投递失败若被吞掉，本轮会以「模型没说话」收场——回复送不到用户手里比失败更糟。
+  await assert.rejects(
+    () => host.handleLine(JSON.stringify({ prompt: "hi", runId: "run-1", bridgeURL: "http://127.0.0.1:9", bridgeToken: "t".repeat(64) })),
+    /宿主事件入口不可达/,
+  );
 });
