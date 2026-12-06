@@ -17,6 +17,8 @@ import { aceternityMotion } from "@/lib/aceternity-motion";
 import { cn } from "@/lib/utils";
 import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
 import type { WidgetAvailability } from "@/lib/widget-registry";
+import { sidebarEntryVisible, type AgentRuntimeView } from "@/lib/agent-runtime";
+import { loadAgentRuntimes } from "@/services/api/agent-runtime";
 import { useUserStore, useWidgets, type FeatureAvailability } from "@/stores/use-user-store";
 import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
@@ -29,6 +31,32 @@ import { WorkspaceSidebarHistory } from "./workspace-sidebar-history";
 import { TeamSpaceSwitcher } from "./team-space-switcher";
 import { teamIdFromPath } from "@/lib/team-query-keys";
 import "./workspace-sidebar-history.css";
+
+// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成物见 web/src/lib/deploy-modules.generated.ts）。
+// 侧栏条目的显隐是三个闸串联：编译期档位 AND 运行期功能开关 AND 执行 Agent 配置（D-27）。
+// 三个闸各取自既有标记（档位常量、feature_availability、Agent 配置表），不另设第二套开关来源。
+declare const __M_TEAMS__: boolean;
+declare const __M_DRAMA__: boolean;
+declare const __M_ECOMMERCE__: boolean;
+declare const __M_WORKBENCH__: boolean;
+
+const deployModuleEnabled = {
+    teams: __M_TEAMS__,
+    drama: __M_DRAMA__,
+    ecommerce: __M_ECOMMERCE__,
+    workbench: __M_WORKBENCH__,
+} as const;
+
+/**
+ * 侧栏条目与执行 Agent 的对应关系。
+ *
+ * 短剧制作与电商 Agent 都由内置执行体 Dramagon 驱动：管理员把它停用或让它不可用时，
+ * 这两个入口不再出现；其他条目不依赖执行 Agent，不受这一闸影响。
+ */
+const NAV_AGENT_KEYS = {
+    projects: "dramagon",
+    ecommerce: "dramagon",
+} as const;
 
 export type WorkspaceNavItem = {
     id: string;
@@ -62,23 +90,27 @@ function toolItem(slug: NavigationToolSlug, to: string, t: TFunction): Workspace
     return { id: slug, title: tool ? t(tool.labelKey) : slug, icon: tool?.icon, to };
 }
 
-function buildNav(features: FeatureAvailability, widgets: WidgetAvailability, t: TFunction, canUseSkills: boolean): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
+function buildNav(features: FeatureAvailability, widgets: WidgetAvailability, t: TFunction, canUseSkills: boolean, agentRuntimes: AgentRuntimeView[] | null): { groups: WorkspaceNavGroup[]; footer: WorkspaceNavItem[] } {
     const groups: WorkspaceNavGroup[] = [
         {
             items: [
                 { ...toolItem("create", "/", t), id: "home", title: t("nav.sidebar.home") },
                 { ...toolItem("assets", "/assets", t), title: t("nav.sidebar.assets") },
                 { ...toolItem("canvas", "/canvas", t), title: t("nav.sidebar.canvas") },
-                ...(features.teamsEnabled ? [{ id: "teams", title: "公司与团队", icon: Users, to: "/teams" }] : []),
-                ...(features.shortDramaEnabled ? [{ ...toolItem("projects", "/projects", t), title: t("nav.sidebar.projects") }] : []),
-                ...(features.ecommerceEnabled ? [{ id: "ecommerce", title: t("nav.sidebar.ecommerce"), icon: ShoppingBag, to: "/ecommerce" }] : []),
+                ...(sidebarEntryVisible({ moduleEnabled: deployModuleEnabled.teams, featureEnabled: features.teamsEnabled }) ? [{ id: "teams", title: "公司与团队", icon: Users, to: "/teams" }] : []),
+                ...(sidebarEntryVisible({ moduleEnabled: deployModuleEnabled.drama, featureEnabled: features.shortDramaEnabled, agentKey: NAV_AGENT_KEYS.projects, runtimes: agentRuntimes })
+                    ? [{ ...toolItem("projects", "/projects", t), title: t("nav.sidebar.projects") }]
+                    : []),
+                ...(sidebarEntryVisible({ moduleEnabled: deployModuleEnabled.ecommerce, featureEnabled: features.ecommerceEnabled, agentKey: NAV_AGENT_KEYS.ecommerce, runtimes: agentRuntimes })
+                    ? [{ id: "ecommerce", title: t("nav.sidebar.ecommerce"), icon: ShoppingBag, to: "/ecommerce" }]
+                    : []),
             ],
         },
         {
             heading: t("nav.sidebar.headingTools"),
             items: [
-                ...(features.imageWorkbenchEnabled ? [{ id: "toolbox-image", title: t("nav.sidebar.toolboxImage"), icon: ImageIcon, to: "/toolbox/image" }] : []),
-                ...(features.videoWorkbenchEnabled ? [{ id: "toolbox-video", title: t("nav.sidebar.toolboxVideo"), icon: Video, to: "/toolbox/video" }] : []),
+                ...(sidebarEntryVisible({ moduleEnabled: deployModuleEnabled.workbench, featureEnabled: features.imageWorkbenchEnabled }) ? [{ id: "toolbox-image", title: t("nav.sidebar.toolboxImage"), icon: ImageIcon, to: "/toolbox/image" }] : []),
+                ...(sidebarEntryVisible({ moduleEnabled: deployModuleEnabled.workbench, featureEnabled: features.videoWorkbenchEnabled }) ? [{ id: "toolbox-video", title: t("nav.sidebar.toolboxVideo"), icon: Video, to: "/toolbox/video" }] : []),
                 ...(canUseSkills ? [{ ...toolItem("skills", "/skills", t), title: t("nav.sidebar.skills") }] : []),
                 ...(features.pluginCenterEnabled ? [{ ...toolItem("plugins", "/plugins", t), title: t("nav.sidebar.plugins") }] : []),
                 ...(widgets["tasks-entry"] ? [{ id: "tasks", title: t("nav.sidebar.history"), icon: HistoryIcon, to: "/tasks" }] : []),
@@ -366,7 +398,24 @@ export function WorkspaceSidebarNav({ collapsed, onNavigate, onOpenSearch, onExp
     const { handleLogout } = useWorkspaceLogout();
     const { t, i18n } = useTranslation();
     const canUseSkills = useSkillLibraryAccess();
-    const personalNav = useMemo(() => buildNav(features, widgets, t, canUseSkills), [features, widgets, t, i18n.language, canUseSkills]);
+    // 执行 Agent 配置（第三闸）：读不到时按今天的行为显示（普通用户没有管理台权限）。
+    const [agentRuntimes, setAgentRuntimes] = useState<AgentRuntimeView[] | null>(null);
+    useEffect(() => {
+        // 未登录时不拉：登录后账号变了再拉一次，别把「未登录」当成「读不到配置」。
+        if (!user?.id) return;
+        let active = true;
+        void loadAgentRuntimes()
+            .then((runtimes) => {
+                if (active) setAgentRuntimes(runtimes);
+            })
+            .catch(() => {
+                if (active) setAgentRuntimes(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [user?.id]);
+    const personalNav = useMemo(() => buildNav(features, widgets, t, canUseSkills, agentRuntimes), [features, widgets, t, i18n.language, canUseSkills, agentRuntimes]);
     const teamId = features.teamsEnabled ? teamIdFromPath(pathname) : undefined;
     const base = teamId ? `/teams/${encodeURIComponent(teamId)}` : "";
     const { groups, footer } = teamId

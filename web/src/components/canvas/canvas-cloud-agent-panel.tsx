@@ -62,10 +62,9 @@ import {
     type AgentProfileView,
     type AgentRun,
     type AgentRunConfig,
-    type ExecutionAgent,
-    EXECUTION_AGENT_OPTIONS,
-    executionAgentRunConfig,
 } from "@/services/api/agent";
+import { agentRuntimeDefaultModel, agentRuntimeRunConfig, selectableAgentRuntimes, type AgentRuntimeView } from "@/lib/agent-runtime";
+import { loadAgentRuntimes } from "@/services/api/agent-runtime";
 import { agentApprovalMatchesSettings, agentApprovalTargetGenerating } from "@/lib/canvas/agent-media-approval";
 import { appendAgentPromptPrefill, resolveAgentPromptPrefill } from "@/lib/canvas/agent-prompt-prefill";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -126,7 +125,7 @@ import { canvasCloudAgentConversation, cloudAgentFollowDecision } from "@/lib/ca
 import { resolveCloudAgentModel } from "@/lib/canvas/cloud-agent-model-restore";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { LEGACY_TEXT_THINKING_CONFIG } from "@/lib/text-thinking";
-import { logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { encodeChannelModel, logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { modelSupportsImageInspection, selectImageInspectionModel } from "@/lib/canvas/image-to-previs-agent";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -182,50 +181,60 @@ function currentAgentTarget(): AgentRequestTarget {
 }
 
 /**
- * runtimeRegistry 的实际键（`backend/internal/agent/runtime/runtime.go`）；留空走后端默认 pi。
- * 这里只提供「选哪个」，不提供增删改——runtime 的管理是 admin 的事。
+ * 把任务级模型覆盖叠加到执行 Agent 映射出的 runConfig 上；覆盖为空时不加 model 键。
+ *
+ * 模型覆盖独立于执行 Agent：没有选执行 Agent 时，用户自己选的模型仍然照发（既有契约）。
  */
-/** 把任务级模型覆盖叠加到执行 Agent 映射出的 runConfig 上；覆盖为空时不加 model 键。 */
 function withRunConfigModel(config: AgentRunConfig | undefined, model: string): AgentRunConfig | undefined {
     const trimmed = model.trim();
     if (!trimmed) return config;
     return { ...(config ?? {}), model: trimmed };
 }
 
-function agentRunConfigSummary(agent: ExecutionAgent | "", model: string) {
-    const parts = [agent, model].filter((value): value is string => Boolean(value?.trim()));
+/** 摘要用展示名，不把标识串当文案（选项串与展示名分离）。 */
+function agentRunConfigSummary(agentLabel: string, model: string) {
+    const parts = [agentLabel, model].filter((value): value is string => Boolean(value?.trim()));
     return parts.length ? parts.join(" · ") : "自动";
 }
 
 /**
  * 发起区的任务级「执行 Agent」：默认「自动」（不选 = 走后端默认链路），展开后可选执行 Agent 与模型。
- * 纯配置面：不新增面板机制，也不做 runtime 管理；workspace 是白名单隔离的内部概念，不暴露给用户。
+ *
+ * 选项来源是管理台配置（`GET /api/admin/agent-runtimes`）：只列管理员已启用且可用的执行体，
+ * 展示名取配置里的 displayName。读不到配置时不列任何执行体 —— 面板退回今天的行为：
+ * 不发 runConfig 的 agent 键，走后端默认链路。
  */
 function AgentRunConfigSelector({
     agent,
+    agentLabel,
+    agentOptions,
     model,
     onAgentChange,
     onModelChange,
     models,
     theme,
+    configHint,
 }: {
-    agent: ExecutionAgent | "";
+    agent: string;
+    agentLabel: string;
+    agentOptions: readonly { value: string; label: string }[];
     model: string;
-    onAgentChange: (next: ExecutionAgent) => void;
+    onAgentChange: (next: string) => void;
     onModelChange: (next: string) => void;
     models: string[];
     theme: CanvasTheme;
+    configHint: string;
 }) {
     const [open, setOpen] = useState(false);
-    const summary = agentRunConfigSummary(agent, model);
-    const select = (label: string, value: string, options: readonly string[], onPick: (next: string) => void) => (
+    const summary = agentRunConfigSummary(agentLabel, model);
+    const select = (label: string, value: string, options: readonly { value: string; label: string }[], onPick: (next: string) => void) => (
         <label className="flex min-w-0 flex-col gap-1">
             <span style={{ color: theme.node.muted }}>{label}</span>
             <select className="rounded border px-2 py-1" style={{ background: theme.node.fill, color: theme.node.text, borderColor: theme.node.stroke }} value={value} onChange={(event) => onPick(event.target.value)}>
                 <option value="">自动</option>
                 {options.map((option) => (
-                    <option key={option} value={option}>
-                        {option}
+                    <option key={option.value} value={option.value}>
+                        {option.label}
                     </option>
                 ))}
             </select>
@@ -240,9 +249,14 @@ function AgentRunConfigSelector({
             arrow={false}
             content={
                 <div className="flex w-52 flex-col gap-2 text-xs">
-                    {select("执行 Agent", agent, EXECUTION_AGENT_OPTIONS, (next) => onAgentChange(next as ExecutionAgent))}
-                    {select("模型", model, models, onModelChange)}
-                    <span style={{ color: theme.node.faint }}>不选即走默认；只对本次任务生效。</span>
+                    {select("执行 Agent", agent, agentOptions, onAgentChange)}
+                    {select(
+                        "模型",
+                        model,
+                        models.map((item) => ({ value: item, label: item })),
+                        onModelChange,
+                    )}
+                    <span style={{ color: theme.node.faint }}>{configHint}</span>
                 </div>
             }
         >
@@ -429,10 +443,12 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     // 选择器返回节点对象本身：没有审批或目标节点没变时引用不变，不会触发重渲染。
     const approvalTargetGenerating = useGlobalAgentStore((state) => (approvalDetail ? agentApprovalTargetGenerating(approvalDetail, state.canvas?.canvasNodes, state.canvas?.runningNodeId) : undefined));
     const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>("request_approval");
-    // 任务级「执行 Agent」覆盖（REQ-08 单概念：Agent 即运行入口，runtime/adapter 是后端内部解析）；
-    // 空串 = 「自动」= 不发 runConfig，走后端默认链路。模型覆盖独立于执行 Agent（REQ-08：模型是 Agent 的属性之一）。
-    const [runConfigSelection, setRunConfigSelection] = useState<ExecutionAgent | "">("");
+    // 任务级「执行 Agent」覆盖：选项来源是管理台配置（admin/agent-runtimes），前端不再自带白名单。
+    // 空串 = 「自动」= 不发 runConfig 的 agent 键，走后端默认链路。模型覆盖独立于执行 Agent（REQ-08：模型是 Agent 的属性之一）。
+    const [runConfigSelection, setRunConfigSelection] = useState("");
     const [runConfigModel, setRunConfigModel] = useState("");
+    const [agentRuntimes, setAgentRuntimes] = useState<AgentRuntimeView[]>([]);
+    const [agentRuntimesLoaded, setAgentRuntimesLoaded] = useState(false);
     const [contextScope, setContextScope] = useState<AgentContextKey[]>(["canvas"]);
     const [maxCredits, setMaxCredits] = useState("200");
     const [maxGenerationTasks, setMaxGenerationTasks] = useState("0");
@@ -623,6 +639,29 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     }, [config, restoredModelResolution]);
     // 任务级模型覆盖沿用面板既有的文本模型目录，不另造数据源。
     const runConfigModelOptions = useMemo(() => selectableModelsByCapability(config, "text"), [config]);
+    // 执行 Agent 选项来源：管理台配置（唯一来源，前端不再自带白名单）。
+    // 读不到配置不是错误：面板退回今天的行为，不列执行体、不发 runConfig 的 agent 键。
+    useEffect(() => {
+        // 未登录时不拉：登录后账号变了再拉一次，别把「未登录」当成「读不到配置」。
+        if (!userId) return;
+        let active = true;
+        void loadAgentRuntimes()
+            .then((runtimes) => {
+                if (active) setAgentRuntimes(runtimes);
+            })
+            .catch(() => {
+                if (active) setAgentRuntimes([]);
+            })
+            .finally(() => {
+                if (active) setAgentRuntimesLoaded(true);
+            });
+        return () => {
+            active = false;
+        };
+    }, [userId]);
+    // 只列管理员已启用且可用的执行体；展示名取配置里的 displayName，不把标识串当文案。
+    const agentRuntimeOptions = useMemo(() => selectableAgentRuntimes(agentRuntimes).map((item) => ({ value: item.key, label: item.displayName })), [agentRuntimes]);
+    const selectedAgentLabel = useMemo(() => agentRuntimeOptions.find((item) => item.value === runConfigSelection)?.label ?? "", [agentRuntimeOptions, runConfigSelection]);
     const thinking = useMemo(() => modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG, [config, selectedModel]);
     const [reasoningMode, setReasoningMode] = useAgentReasoningPreference(userId, selectedModel, thinking);
     const browsingSkills = canUseSkills && open && (skillsOpen || view === "settings");
@@ -1547,7 +1586,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         maxGenerationTasks,
         maxVideoSeconds,
         // 入队时一并快照：排队消息发出去时用的仍是按下 Enter 时看到的配置。
-        runConfig: withRunConfigModel(executionAgentRunConfig(runConfigSelection), runConfigModel),
+        runConfig: withRunConfigModel(agentRuntimeRunConfig(agentRuntimes, runConfigSelection), runConfigModel),
     });
     // 发送时才读当前选中节点：面板只订阅选中数量，点选节点不会让对话重渲染。排队时在入队那一刻读。
     // 来自输入框的消息：附件节点排在选区前面；用户点了「不带选区」时只带附件。
@@ -3286,7 +3325,24 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                                     onSkillsOpenChange={setSkillsOpen}
                                                     selectedSkillCount={selectedSkillIds.length}
                                                 />
-                                                <AgentRunConfigSelector agent={runConfigSelection} model={runConfigModel} onAgentChange={setRunConfigSelection} onModelChange={setRunConfigModel} models={runConfigModelOptions} theme={theme} />
+                                                <AgentRunConfigSelector
+                                                    agent={runConfigSelection}
+                                                    agentLabel={selectedAgentLabel}
+                                                    agentOptions={agentRuntimeOptions}
+                                                    model={runConfigModel}
+                                                    onAgentChange={(next) => {
+                                                        setRunConfigSelection(next);
+                                                        // 默认模型取该执行 Agent 配置里的 default_model_key（前端模型 id 带渠道前缀）；
+                                                        // 该模型不在用户可选目录里时不硬塞（会在用户自己的渠道上跑不存在的模型）。
+                                                        const configured = agentRuntimeDefaultModel(agentRuntimes, next);
+                                                        const configuredId = configured.modelKey && configured.channelId ? encodeChannelModel(configured.channelId, configured.modelKey) : "";
+                                                        if (configuredId && runConfigModelOptions.includes(configuredId)) setRunConfigModel(configuredId);
+                                                    }}
+                                                    onModelChange={setRunConfigModel}
+                                                    models={runConfigModelOptions}
+                                                    theme={theme}
+                                                    configHint={agentRuntimesLoaded ? "不选即走默认；只对本次任务生效。" : "未读取到执行 Agent 配置，按默认链路执行。"}
+                                                />
                                             </>
                                         }
                                     />
