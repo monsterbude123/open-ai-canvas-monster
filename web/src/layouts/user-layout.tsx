@@ -53,8 +53,8 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         const refresh = async () => {
             if (document.visibilityState !== "visible") return;
             try {
-                const { features } = await getFeatureAvailability();
-                if (active && useUserStore.getState().user?.id === userId) useUserStore.getState().setFeatures(features);
+                const { features, widgets } = await getFeatureAvailability();
+                if (active && useUserStore.getState().user?.id === userId) useUserStore.getState().setFeatures(features, widgets);
             } catch (error) {
                 if (active) console.warn("工作台功能开放状态刷新失败", error);
             }

@@ -1,7 +1,7 @@
 import { hasSkillLibraryAccess, useSkillLibraryAccess } from "@/lib/skill-access";
 import { createClientUUID } from "@/lib/client-id";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent as ReactDragEvent } from "react";
-import { App, Button } from "antd";
+import { App, Button, Popover } from "antd";
 import { createPortal } from "react-dom";
 import { appQueryClient } from "@/lib/query-client";
 import { AGENT_CHANNELS_CHANGED, dramaAgentDestination, dramaProjectDestination, workspaceAgentDestination, sameAgentRequestTarget, type AgentRequestTarget } from "@/lib/agent-page-context";
@@ -9,7 +9,7 @@ import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { useLocation, useNavigate } from "react-router";
 import { applyAgentPageControl, prepareBrowserFormApproval, type AgentPageControlApplyResult, type PreparedAgentFormAction } from "@/lib/agent-page-controls";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { EyeOff, FileText, ImagePlus, MoveDiagonal2, X } from "lucide-react";
+import { Cpu, EyeOff, FileText, ImagePlus, MoveDiagonal2, X } from "lucide-react";
 import { canvasNodeMentionToken } from "@/lib/canvas/canvas-resource-references";
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/lib/canvas/canvas-asset-dnd";
@@ -36,11 +36,13 @@ import { emptyAgentContextUsage, presentAgentContextUsage, reduceAgentContextUsa
 import { nanoid } from "nanoid";
 
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { canvasThemes } from "@/lib/canvas-theme";
+import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { agentSubmissionErrorTitle } from "@/lib/canvas/agent-error-presentation";
 import { ApiError } from "@/services/api/request";
 import { CanvasSyncPendingError, waitForCanvasSync } from "@/lib/canvas/sync-recovery";
 import {
+    agentRunConfigFields,
+    buildAgentRunConfig,
     cancelAgentRun,
     deleteAgentConversation,
     getAgentCapabilities,
@@ -59,6 +61,10 @@ import {
     type AgentProfileScope,
     type AgentProfileView,
     type AgentRun,
+    type AgentRunConfig,
+    type ExecutionAgent,
+    EXECUTION_AGENT_OPTIONS,
+    executionAgentRunConfig,
 } from "@/services/api/agent";
 import { agentApprovalMatchesSettings, agentApprovalTargetGenerating } from "@/lib/canvas/agent-media-approval";
 import { appendAgentPromptPrefill, resolveAgentPromptPrefill } from "@/lib/canvas/agent-prompt-prefill";
@@ -173,6 +179,88 @@ type AgentDraftPresentation = CloudAgentMessagePresentation & { requiresVision?:
 function currentAgentTarget(): AgentRequestTarget {
     const { canvas, page } = useGlobalAgentStore.getState();
     return canvas ? { canvasId: canvas.canvasId } : { canvasId: "", ...(page ? { pageContext: { ...page.context } } : {}) };
+}
+
+/**
+ * runtimeRegistry 的实际键（`backend/internal/agent/runtime/runtime.go`）；留空走后端默认 pi。
+ * 这里只提供「选哪个」，不提供增删改——runtime 的管理是 admin 的事。
+ */
+/** 把任务级模型覆盖叠加到执行 Agent 映射出的 runConfig 上；覆盖为空时不加 model 键。 */
+function withRunConfigModel(config: AgentRunConfig | undefined, model: string): AgentRunConfig | undefined {
+    const trimmed = model.trim();
+    if (!trimmed) return config;
+    return { ...(config ?? {}), model: trimmed };
+}
+
+function agentRunConfigSummary(agent: ExecutionAgent | "", model: string) {
+    const parts = [agent, model].filter((value): value is string => Boolean(value?.trim()));
+    return parts.length ? parts.join(" · ") : "自动";
+}
+
+/**
+ * 发起区的任务级「执行 Agent」：默认「自动」（不选 = 走后端默认链路），展开后可选执行 Agent 与模型。
+ * 纯配置面：不新增面板机制，也不做 runtime 管理；workspace 是白名单隔离的内部概念，不暴露给用户。
+ */
+function AgentRunConfigSelector({
+    agent,
+    model,
+    onAgentChange,
+    onModelChange,
+    models,
+    theme,
+}: {
+    agent: ExecutionAgent | "";
+    model: string;
+    onAgentChange: (next: ExecutionAgent) => void;
+    onModelChange: (next: string) => void;
+    models: string[];
+    theme: CanvasTheme;
+}) {
+    const [open, setOpen] = useState(false);
+    const summary = agentRunConfigSummary(agent, model);
+    const select = (label: string, value: string, options: readonly string[], onPick: (next: string) => void) => (
+        <label className="flex min-w-0 flex-col gap-1">
+            <span style={{ color: theme.node.muted }}>{label}</span>
+            <select className="rounded border px-2 py-1" style={{ background: theme.node.fill, color: theme.node.text, borderColor: theme.node.stroke }} value={value} onChange={(event) => onPick(event.target.value)}>
+                <option value="">自动</option>
+                {options.map((option) => (
+                    <option key={option} value={option}>
+                        {option}
+                    </option>
+                ))}
+            </select>
+        </label>
+    );
+    return (
+        <Popover
+            open={open}
+            onOpenChange={setOpen}
+            trigger="click"
+            placement="top"
+            arrow={false}
+            content={
+                <div className="flex w-52 flex-col gap-2 text-xs">
+                    {select("执行 Agent", agent, EXECUTION_AGENT_OPTIONS, (next) => onAgentChange(next as ExecutionAgent))}
+                    {select("模型", model, models, onModelChange)}
+                    <span style={{ color: theme.node.faint }}>不选即走默认；只对本次任务生效。</span>
+                </div>
+            }
+        >
+            <button
+                type="button"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[var(--fs-label)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current/25"
+                style={{ color: summary === "自动" ? theme.node.muted : theme.accent.primary, background: open ? theme.node.fill : "transparent" }}
+                aria-expanded={open}
+                aria-haspopup="dialog"
+                aria-label={`任务运行配置：${summary}，点击展开`}
+                title={`任务运行配置：${summary}（不选即走默认）`}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <Cpu className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="max-w-24 truncate">{summary}</span>
+            </button>
+        </Popover>
+    );
 }
 
 const AGENT_PAGE_NAVIGATION_TOOLS = new Set(["workspace_open", "workspace_canvas_create", "drama_open_view", "drama_project_create"]);
@@ -341,6 +429,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
     // 选择器返回节点对象本身：没有审批或目标节点没变时引用不变，不会触发重渲染。
     const approvalTargetGenerating = useGlobalAgentStore((state) => (approvalDetail ? agentApprovalTargetGenerating(approvalDetail, state.canvas?.canvasNodes, state.canvas?.runningNodeId) : undefined));
     const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>("request_approval");
+    // 任务级「执行 Agent」覆盖（REQ-08 单概念：Agent 即运行入口，runtime/adapter 是后端内部解析）；
+    // 空串 = 「自动」= 不发 runConfig，走后端默认链路。模型覆盖独立于执行 Agent（REQ-08：模型是 Agent 的属性之一）。
+    const [runConfigSelection, setRunConfigSelection] = useState<ExecutionAgent | "">("");
+    const [runConfigModel, setRunConfigModel] = useState("");
     const [contextScope, setContextScope] = useState<AgentContextKey[]>(["canvas"]);
     const [maxCredits, setMaxCredits] = useState("200");
     const [maxGenerationTasks, setMaxGenerationTasks] = useState("0");
@@ -529,6 +621,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const preferred = config.textModel || config.model || "";
         return textModels.includes(preferred) ? preferred : textModels[0] || "";
     }, [config, restoredModelResolution]);
+    // 任务级模型覆盖沿用面板既有的文本模型目录，不另造数据源。
+    const runConfigModelOptions = useMemo(() => selectableModelsByCapability(config, "text"), [config]);
     const thinking = useMemo(() => modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG, [config, selectedModel]);
     const [reasoningMode, setReasoningMode] = useAgentReasoningPreference(userId, selectedModel, thinking);
     const browsingSkills = canUseSkills && open && (skillsOpen || view === "settings");
@@ -1443,7 +1537,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         return next;
     };
     const pauseOutbox = (reason: AgentOutboxPauseReason, detail?: string) => updateOutbox(conversationScope, (current) => pauseAgentOutbox(current, reason, detail));
-    const currentRunSettings = (): AgentRunSettings => ({
+    const currentRunSettings = (): AgentRunSettings & { runConfig?: AgentRunConfig } => ({
         model: selectedModel,
         permissionMode,
         reasoningMode,
@@ -1452,6 +1546,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         maxCredits,
         maxGenerationTasks,
         maxVideoSeconds,
+        // 入队时一并快照：排队消息发出去时用的仍是按下 Enter 时看到的配置。
+        runConfig: withRunConfigModel(executionAgentRunConfig(runConfigSelection), runConfigModel),
     });
     // 发送时才读当前选中节点：面板只订阅选中数量，点选节点不会让对话重渲染。排队时在入队那一刻读。
     // 来自输入框的消息：附件节点排在选区前面；用户点了「不带选区」时只带附件。
@@ -1714,7 +1810,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         // 队列项交给待确认提交之后就由它持有（不再留在队列里），失败时按它的结果处理。
         let outboxReleased = false;
         let bubbleId: string | undefined;
-        const settings = outboxItem ? outboxItem.settings : currentRunSettings();
+        const settings: AgentRunSettings & { runConfig?: AgentRunConfig } = outboxItem ? outboxItem.settings : currentRunSettings();
         try {
             const effectiveModel = options?.requiresVision ? selectImageInspectionModel(config, settings.model) : settings.model;
             if (options?.requiresVision && !effectiveModel) throw new Error("当前没有配置支持图片输入的文本模型，请在模型能力设置中为一个文本模型开启图片输入后重试");
@@ -1763,6 +1859,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                         maxGenerationTasks: settings.permissionMode === "read_only" ? 0 : Number(settings.maxGenerationTasks),
                         maxVideoSeconds: settings.permissionMode === "read_only" ? 0 : Number(settings.maxVideoSeconds),
                     },
+                    // 「自动」态整字段不发：请求体保持与既有逐字节一致。
+                    ...agentRunConfigFields(settings.runConfig),
                 };
                 const fingerprint = JSON.stringify({ scope, parent: run?.id, input });
                 if (pending && pending.fingerprint !== fingerprint) throw new Error("上一条请求尚未确认，请恢复原消息与设置后核对，不能覆盖原幂等记录");
@@ -3175,18 +3273,21 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                             </>
                                         }
                                         left={
-                                            <ComposerControls
-                                                config={config}
-                                                selectedModel={selectedModel}
-                                                permissionMode={permissionMode}
-                                                theme={theme}
-                                                onPermissionChange={setPermissionMode}
-                                                reasoningMode={reasoningMode}
-                                                onReasoningModeChange={setReasoningMode}
-                                                skillsOpen={skillsOpen}
-                                                onSkillsOpenChange={setSkillsOpen}
-                                                selectedSkillCount={selectedSkillIds.length}
-                                            />
+                                            <>
+                                                <ComposerControls
+                                                    config={config}
+                                                    selectedModel={selectedModel}
+                                                    permissionMode={permissionMode}
+                                                    theme={theme}
+                                                    onPermissionChange={setPermissionMode}
+                                                    reasoningMode={reasoningMode}
+                                                    onReasoningModeChange={setReasoningMode}
+                                                    skillsOpen={skillsOpen}
+                                                    onSkillsOpenChange={setSkillsOpen}
+                                                    selectedSkillCount={selectedSkillIds.length}
+                                                />
+                                                <AgentRunConfigSelector agent={runConfigSelection} model={runConfigModel} onAgentChange={setRunConfigSelection} onModelChange={setRunConfigModel} models={runConfigModelOptions} theme={theme} />
+                                            </>
                                         }
                                     />
                                 </motion.div>

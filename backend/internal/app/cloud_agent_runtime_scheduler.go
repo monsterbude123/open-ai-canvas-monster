@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"yingce/backend/internal/agent/dramagon/console"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -367,12 +368,25 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 						return cloudAgentSave(current, &state)
 					}
 				}
-				if state.Request.ActionContract.RequiredTool != "" && !cloudAgentActionContractSatisfied(&state) && !state.RequiredActionNudged && !cloudAgentStepBudgetExhausted(&state) {
+				// 必需工具在本 run 不可用时按「无契约」收尾：可用性判定与建 run 侧的
+				// cloudAgentActionContractForRun 同源（cloudAgentToolAllowed），修复前已落库或经
+				// 其它路径进来的 run 仍带着模型这一轮拿不到的工具，照旧判失败就是随机失败。
+				// 工具可用时两个闸原样严格：没调工具先催办，催办后仍无真实回执仍判失败。
+				requiredTool := state.Request.ActionContract.RequiredTool
+				requiredToolUnavailable := requiredTool != "" && !cloudAgentToolAllowed(state.Request, requiredTool)
+				if requiredToolUnavailable {
+					state.event(run.ID, "required_action_skipped", map[string]any{
+						"text":         "必需工具 " + requiredTool + " 在本轮不可用，按无契约收尾",
+						"reason":       "required_tool_unavailable",
+						"requiredTool": requiredTool,
+					})
+				}
+				if requiredTool != "" && !requiredToolUnavailable && !cloudAgentActionContractSatisfied(&state) && !state.RequiredActionNudged && !cloudAgentStepBudgetExhausted(&state) {
 					state.RequiredActionNudged = true
 					state.Canonical.Messages = append(state.Canonical.Messages, cloudAgentRequiredActionNudge(&state))
 					return cloudAgentSave(current, &state)
 				}
-				if state.Request.ActionContract.RequiredTool != "" && !cloudAgentActionContractSatisfied(&state) {
+				if requiredTool != "" && !requiredToolUnavailable && !cloudAgentActionContractSatisfied(&state) {
 					current.Status = "failed"
 					current.FailureMessage = "用户要求的实际操作尚未完成，Agent 未获得真实成功回执"
 					state.event(run.ID, "run_failed", map[string]any{"text": current.FailureMessage, "reason": "required_action_not_completed"})
@@ -403,7 +417,8 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 		// Evicted read bodies must be obtainable again after compaction.
 		state.ProfileReads = nil
 	}
-	if stepLimit := cloudAgentStepLimit(state.Request); stepLimit > 0 && state.Step >= stepLimit {
+	// 步数上限那道闸：判超算术与准入归一化同源（console.StepsExhausted），口径不漂移。
+	if stepLimit := cloudAgentStepLimit(state.Request); console.StepsExhausted(state.Step, stepLimit) {
 		return s.failCloudAgent(run, &state, fmt.Sprintf("达到 %d 次模型调用上限，本轮已停止", stepLimit))
 	}
 	cloudAgentDrainInterjections(run.ID, &state)

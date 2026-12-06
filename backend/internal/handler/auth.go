@@ -19,6 +19,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// bindEmailCodeRequest 解析邮箱验证码请求体并做 IP 维度限流：
+// 限制请求体大小、绑定 {email}、按策略对 IP 限流。
+//
+// ipRateLimitKeyPrefix 区分两条路由的限流键（email-code: / password-reset-code-ip:）。
+// 账号维度限流与业务调用由调用方各自完成——两条路由的账号限流键与限额不同。
+// 返回 policy 供调用方的账号维度限流复用，避免二次读取策略。
+func bindEmailCodeRequest(c *gin.Context, svc *service.Service, ipRateLimitKeyPrefix string) (string, service.RuntimePolicySetting, bool) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err)
+		return "", service.RuntimePolicySetting{}, false
+	}
+	policy, available := loadRuntimePolicy(c, svc)
+	if !available || !enforceRateLimit(c, ipRateLimitKeyPrefix+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		return "", policy, false
+	}
+	return req.Email, policy, true
+}
+
 func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 	registerChannelOrderRoutes(r, svc)
 	registerNotificationRoutes(r, svc)
@@ -54,44 +76,28 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"user": result.User})
 	})
 	r.POST("/auth/email-code", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-		var req struct {
-			Email string `json:"email"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+		email, _, proceed := bindEmailCodeRequest(c, svc, "email-code:")
+		if !proceed {
 			return
 		}
-		policy, available := loadRuntimePolicy(c, svc)
-		if !available || !enforceRateLimit(c, "email-code:"+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(email), 10, time.Hour) {
 			return
 		}
-		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(req.Email), 10, time.Hour) {
-			return
-		}
-		if err := svc.SendRegistrationEmailCode(req.Email); err != nil {
+		if err := svc.SendRegistrationEmailCode(email); err != nil {
 			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"sent": true})
 	})
 	r.POST("/auth/password-reset-code", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-		var req struct {
-			Email string `json:"email"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			fail(c, http.StatusBadRequest, err)
+		email, policy, proceed := bindEmailCodeRequest(c, svc, "password-reset-code-ip:")
+		if !proceed {
 			return
 		}
-		policy, available := loadRuntimePolicy(c, svc)
-		if !available || !enforceRateLimit(c, "password-reset-code-ip:"+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
+		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(email), policy.Request.EmailCodePerHour, time.Hour) {
 			return
 		}
-		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(req.Email), policy.Request.EmailCodePerHour, time.Hour) {
-			return
-		}
-		if err := svc.SendPasswordResetEmailCode(req.Email); err != nil {
+		if err := svc.SendPasswordResetEmailCode(email); err != nil {
 			failService(c, err)
 			return
 		}
@@ -269,7 +275,7 @@ func RegisterAdminRoutes(r *gin.RouterGroup, svc *service.Service) {
 
 func RegisterSystemProxyRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.Any("/ai/system/:channelId/*path", func(c *gin.Context) {
-		user, err := currentUser(c, svc)
+		user, err := systemProxyCurrentUser(c, svc, c.Param("channelId"))
 		if err != nil {
 			failService(c, err)
 			return
@@ -293,7 +299,7 @@ func SystemProxyNoRouteHandler(svc *service.Service) gin.HandlerFunc {
 			fail(c, http.StatusNotFound, errors.New("请求不存在"))
 			return
 		}
-		user, err := currentUser(c, svc)
+		user, err := systemProxyCurrentUser(c, svc, channelID)
 		if err != nil {
 			failService(c, err)
 			return
@@ -670,6 +676,47 @@ func currentUser(c *gin.Context, svc *service.Service) (*model.User, error) {
 		return nil, service.Forbidden("账号已切换，请重新加载后重试")
 	}
 	return user, nil
+}
+
+// systemProxyCurrentUser 解析系统渠道代理的调用者：先认 session cookie（现状路径），
+// cookie 不成立时再认 Authorization: Bearer <API Key>。API Key 通道默认关闭，
+// 未按渠道开启时 Bearer 头不生效。两者都失败时返回 cookie 路径的错误，
+// 保持既有错误码与文案不变。限流与渠道准入仍在 proxySystemRequestPath 内按 user.ID 统一执行。
+func systemProxyCurrentUser(c *gin.Context, svc *service.Service, channelID string) (*model.User, error) {
+	user, cookieErr := currentUser(c, svc)
+	if cookieErr == nil {
+		return user, nil
+	}
+	// 先看有没有 Bearer 头再读配置：只带 cookie（或什么都不带）的请求不增加任何数据库读取。
+	rawKey, ok := bearerCredential(c)
+	if !ok {
+		return nil, cookieErr
+	}
+	if !svc.APIKeyAuthChannelEnabled(channelID) {
+		return nil, cookieErr
+	}
+	apiKeyUser, keyErr := svc.APIKeyAuthUser(rawKey)
+	if keyErr != nil || apiKeyUser == nil {
+		return nil, cookieErr
+	}
+	if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && expected != apiKeyUser.ID {
+		return nil, service.Forbidden("账号已切换，请重新加载后重试")
+	}
+	return apiKeyUser, nil
+}
+
+// bearerCredential 取出 Authorization 头里的 Bearer 凭据；形状不对直接拒绝。
+// 前缀与格式校验由 service 侧统一负责，这里不复制 Key 规则。
+func bearerCredential(c *gin.Context) (string, bool) {
+	scheme, value, ok := strings.Cut(strings.TrimSpace(c.GetHeader("Authorization")), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 512 || strings.ContainsAny(value, "\r\n") {
+		return "", false
+	}
+	return value, true
 }
 
 func sessionCookie(c *gin.Context) string {

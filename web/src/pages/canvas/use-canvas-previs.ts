@@ -23,6 +23,13 @@ import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/types/canvas";
 import type { PrevisCanvasExport, PrevisScene, PrevisSceneOutput } from "@/types/previs";
 
+// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
+// 必须是构建期常量：档位关闭时下面的 import() 落在死分支里，摇树才能连同 chunk 一起删掉。
+declare const __M_DRAMA__: boolean;
+
+/** 短剧域专属入口：档位关闭时整条省略为 null（不置成空函数），调用点据此抛可读错误。 */
+const loadDramaPrevisModule = __M_DRAMA__ ? () => import("@/lib/canvas/drama-previs") : null;
+
 type UseCanvasPrevisOptions = {
     projectId: string;
     domainProjectId?: string;
@@ -405,7 +412,8 @@ export function useCanvasPrevis({
     const prepareDramaPrevis = useCallback(
         async (request: DramaPrevisRequest) => {
             const scope = getActiveUserScope();
-            const { buildDramaPrevisScene, findDramaPrevisDraft } = await import("@/lib/canvas/drama-previs");
+            if (!loadDramaPrevisModule) throw new Error("当前部署未启用短剧，剧情段投送不可用");
+            const { buildDramaPrevisScene, findDramaPrevisDraft } = await loadDramaPrevisModule();
             if (projectIdRef.current !== projectId || getActiveUserScope() !== scope) throw new Error("画布或账号已切换，请重新打开剧情段");
             const source = nodesRef.current.find((node) => node.id === request.sourceNodeId);
             const ref = source?.metadata?.dramaRef;

@@ -59,12 +59,6 @@ RUN --mount=type=cache,target=/root/.cache/go-build set -eu; \
     CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="$ldflags" -o /out/migrate-schema ./cmd/migrate-schema; \
     CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="$ldflags" -o /out/migrate-sqlite-postgres ./cmd/migrate-sqlite-postgres
 
-FROM node:22.19-alpine AS pi-runtime-deps
-
-WORKDIR /app/backend/agent-runtime/pi
-COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
-
 FROM node:22.19-alpine
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
@@ -82,9 +76,15 @@ COPY --from=backend-build /out/yingce-backend /usr/local/bin/yingce-backend
 COPY --from=backend-build /out/migrate-schema /usr/local/bin/migrate-schema
 COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sqlite-postgres
 COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
-COPY --from=pi-runtime-deps /app/backend/agent-runtime/pi/node_modules /app/backend/agent-runtime/pi/node_modules
-COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json /app/backend/agent-runtime/pi/
-COPY backend/agent-runtime/pi/agent-runtime.mjs /app/backend/agent-runtime/pi/agent-runtime.mjs
+# Dramagon runtime（唯一内嵌 Agent 运行时）：只带 Node 执行所需文件，
+# 全部依赖是 node: 内置模块，不需要 npm install。
+COPY backend/internal/agent/dramagon/runtime.mjs \
+     backend/internal/agent/dramagon/mcp-server.mjs \
+     backend/internal/agent/dramagon/package.json \
+     /app/backend/internal/agent/dramagon/
+COPY backend/internal/agent/dramagon/adapters/dsh.mjs \
+     backend/internal/agent/dramagon/adapters/registry.mjs \
+     /app/backend/internal/agent/dramagon/adapters/
 
 USER app
 EXPOSE 8080

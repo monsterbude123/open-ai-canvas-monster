@@ -33,7 +33,6 @@ import {
     Palette,
     PanelLeftClose,
     PanelLeftOpen,
-    PersonStanding,
     PlugZap,
     RadioTower,
     RefreshCw,
@@ -70,6 +69,16 @@ import "@/styles/admin-ui.css";
 import "../theme/admin-tokens.css";
 import "../theme/admin-chrome.css";
 
+// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
+// 菜单显隐与路由注册读同一份标记：被关域的页面不注册路由，菜单项也不出现（REQ-11 不另设第二套开关来源）。
+declare const __M_TRAFFIC__: boolean;
+declare const __M_ARK__: boolean;
+
+const deployModuleEnabled = {
+    traffic: __M_TRAFFIC__,
+    ark: __M_ARK__,
+} as const;
+
 type AdminNavigationItem = {
     path: string;
     label: string;
@@ -78,6 +87,8 @@ type AdminNavigationItem = {
     keywords?: string;
     icon: ReactNode;
     requireFeature?: "frontendModelsEnabled";
+    /** 部署档位关域时整项不出现（构建期常量，不读运行期配置）。 */
+    requireModule?: keyof typeof deployModuleEnabled;
 };
 
 type AdminNavigationGroup = { key: string; label: string; items: AdminNavigationItem[] };
@@ -89,7 +100,7 @@ const adminNavigation: AdminNavigationGroup[] = [
         label: "运营监控",
         items: [
             { path: "/admin", keywords: "统计 仪表盘 收入 使用量 dashboard analytics", label: "运行总览", shortLabel: "总览", icon: <BarChart3 className="size-4" /> },
-            { path: "/admin/traffic", keywords: "访问 访客 页面 操作 流量 traffic", label: "访问统计", shortLabel: "访问", icon: <MousePointerClick className="size-4" /> },
+            { path: "/admin/traffic", keywords: "访问 访客 页面 操作 流量 traffic", label: "访问统计", shortLabel: "访问", icon: <MousePointerClick className="size-4" />, requireModule: "traffic" },
             { path: "/admin/logs", keywords: "请求 日志 错误 调用 计费 退款", label: "请求明细", shortLabel: "请求", icon: <FileClock className="size-4" /> },
             { path: "/admin/login-logs", keywords: "登录 记录 IP 安全", label: "登录日志", shortLabel: "登录", icon: <LogIn className="size-4" /> },
             { path: "/admin/email-logs", keywords: "邮件 发送 记录 验证码", label: "邮件记录", shortLabel: "邮件", icon: <MailSearch className="size-4" /> },
@@ -127,7 +138,6 @@ const adminNavigation: AdminNavigationGroup[] = [
         items: [
             { path: "/admin/workbench-tools", keywords: "工作台 工具 首页", label: "工作台工具", shortLabel: "工具", icon: <Shapes className="size-4" /> },
             { path: "/admin/prompt-templates", keywords: "提示词 模板 分镜 prompt", label: "提示词模板", shortLabel: "模板", icon: <MessageSquareText className="size-4" /> },
-            { path: "/admin/pose-library", keywords: "姿势 动作 pose", label: "姿势库", shortLabel: "姿势", icon: <PersonStanding className="size-4" /> },
             { path: "/admin/settings/drawing-engine", keywords: "绘图 画板 引擎", label: "绘图工具", shortLabel: "绘图", icon: <Paintbrush className="size-4" /> },
             { path: "/admin/plugins", keywords: "插件 扩展 协议 plugin", label: "插件管理", shortLabel: "插件", icon: <PlugZap className="size-4" /> },
             { path: "/admin/mcp", keywords: "MCP 工具 连接 市场 Agent", label: "MCP 管理", shortLabel: "MCP", icon: <PlugZap className="size-4" /> },
@@ -156,7 +166,7 @@ const adminNavigation: AdminNavigationGroup[] = [
             { path: "/admin/settings/email", keywords: "邮件 SMTP 发信 邮箱", label: "邮件服务", shortLabel: "邮件", icon: <Mail className="size-4" /> },
             { path: "/admin/settings/storage", keywords: "存储 OSS S3 对象存储 上传", label: "存储服务", shortLabel: "存储", icon: <HardDrive className="size-4" /> },
             { path: "/admin/settings/runtime-policy", keywords: "资源 策略 并发 限流 配额 worker", label: "资源与策略", shortLabel: "策略", icon: <Settings2 className="size-4" /> },
-            { path: "/admin/settings/ark-private-assets", keywords: "方舟 素材库 火山", label: "方舟素材库", shortLabel: "方舟", icon: <CloudUpload className="size-4" /> },
+            { path: "/admin/settings/ark-private-assets", keywords: "方舟 素材库 火山", label: "方舟素材库", shortLabel: "方舟", icon: <CloudUpload className="size-4" />, requireModule: "ark" },
             { path: "/admin/settings/third-party", keywords: "第三方 参数 配置 密钥 LibTV", label: "第三方参数配置", shortLabel: "三方", icon: <KeyRound className="size-4" /> },
             { path: "/admin/settings/response-interception", keywords: "模型 响应 拦截 敏感词 过滤", label: "模型响应拦截", shortLabel: "拦截", icon: <ShieldAlert className="size-4" /> },
             { path: "/admin/settings/system-update", keywords: "系统 更新 升级 版本 部署", label: "系统更新", shortLabel: "更新", icon: <RefreshCw className="size-4" /> },
@@ -180,7 +190,12 @@ function findAdminNavigation(pathname: string) {
 }
 
 function visibleNavigationGroups(features: Partial<Record<"frontendModelsEnabled", boolean>>) {
-    return adminNavigation.map((group) => ({ ...group, items: group.items.filter((item) => !item.requireFeature || features[item.requireFeature]) })).filter((group) => group.items.length > 0);
+    return adminNavigation
+        .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => (!item.requireFeature || features[item.requireFeature]) && (!item.requireModule || deployModuleEnabled[item.requireModule])),
+        }))
+        .filter((group) => group.items.length > 0);
 }
 
 // v2：从“全部展开”改为默认只展开当前所在分组，菜单更紧凑。

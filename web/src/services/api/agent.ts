@@ -159,6 +159,65 @@ export class AgentStreamError extends Error {
     }
 }
 
+/**
+ * 任务级 run 配置覆盖，对应后端 `CloudAgentRunConfig`。
+ * 四个字段全部可选；缺省 = 后端默认链路（不选时走默认）。
+ */
+export type AgentRunConfig = {
+    runtime?: string;
+    agent?: string;
+    model?: string;
+    workspace?: string;
+};
+
+const AGENT_RUN_CONFIG_KEYS = ["runtime", "agent", "model", "workspace"] as const;
+
+/**
+ * 任务级「执行 Agent」选择——产品面上只有一个概念（REQ-08：指定执行它的 Agent）。
+ * 旧 pi 执行进程已退役，dramagon 是唯一 runtime（后端默认）；dsh = 骨架拉起 DSH CLI。
+ * runtime / adapter 的解析是后端内部细节，不暴露给用户（D-16：共用同一份配置形状）。
+ */
+export type ExecutionAgent = "dsh";
+
+/** 选择器选项：dsh = Dramagon 骨架拉起 DSH CLI（需运行环境支持）。「自动」= 后端默认 dramagon。 */
+export const EXECUTION_AGENT_OPTIONS = ["dsh"] as const;
+
+/** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
+export function executionAgentRunConfig(agent: ExecutionAgent | "" | null | undefined): AgentRunConfig | undefined {
+    switch (agent) {
+        case "dsh":
+            return { runtime: "dramagon", agent: "dsh" };
+        default:
+            return undefined;
+    }
+}
+
+/**
+ * 把面板的选择态收敛成请求里的 `runConfig`。
+ *
+ * 「自动」态（全未选，或只有空白）返回 `undefined`：调用方据此整字段不发，
+ * 而不是发一个全空对象——缺省必须与「从未传过」一致。
+ * 未选的字段不写 `undefined` / `null` / 空串，只写用户真正选中的键。
+ */
+export function buildAgentRunConfig(selection?: AgentRunConfig | null): AgentRunConfig | undefined {
+    if (!selection) return undefined;
+    const runConfig: AgentRunConfig = {};
+    for (const key of AGENT_RUN_CONFIG_KEYS) {
+        const value = typeof selection[key] === "string" ? selection[key].trim() : "";
+        if (value) runConfig[key] = value;
+    }
+    return Object.keys(runConfig).length > 0 ? runConfig : undefined;
+}
+
+/**
+ * 条件展开 `runConfig`：自动态返回空对象，请求体里因此**不存在** `runConfig` 键，
+ * 既有请求体逐字节不变。选中态只带选中的键。
+ */
+export function agentRunConfigFields(selection?: AgentRunConfig | null): { runConfig?: AgentRunConfig } {
+    const runConfig = buildAgentRunConfig(selection);
+    return runConfig ? { runConfig } : {};
+}
+
 export type CreateAgentRunInput = {
     pageContext?: import("@/lib/agent-page-context").AgentPageContext;
     reasoningMode?: AgentReasoningMode;
@@ -177,6 +236,8 @@ export type CreateAgentRunInput = {
     permissionMode?: AgentPermissionMode;
     contextScope?: string[];
     budget?: { maxCredits?: number; maxGenerationTasks?: number; maxVideoSeconds?: number; maxSteps?: number };
+    /** 任务级 runtime / agent / model 覆盖；不选时整字段不发，后端走默认链路。 */
+    runConfig?: AgentRunConfig;
     idempotencyKey: string;
 };
 

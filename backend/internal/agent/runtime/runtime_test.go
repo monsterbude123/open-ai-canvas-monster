@@ -13,17 +13,17 @@ import (
 	"time"
 )
 
-// fakeRuntime 用一个假的 agent-runtime.mjs 替换真实运行时，只验证 Go 侧的进程与输出处理。
+// fakeRuntime 用一个假的 runtime.mjs 替换真实 Dramagon 运行时，只验证 Go 侧的进程与输出处理。
 func fakeRuntime(t *testing.T, script string) {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "agent-runtime.mjs"), []byte(script), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "runtime.mjs"), []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CANVAS_PI_RUNTIME_DIR", dir)
+	t.Setenv("CANVAS_DRAMAGON_RUNTIME_DIR", dir)
 	t.Setenv("YINGCE_AGENT_TEMP_DIR", filepath.Join(t.TempDir(), "runs"))
 }
 
@@ -120,7 +120,7 @@ process.stdout.write(JSON.stringify({ event: "settled" }) + "\n");
 `)
 	for i := 0; i < 5; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := Run(ctx, ProcessRequest{Model: map[string]any{"id": "m"}}, noopBridge())
+		err := Run(ctx, ProcessRequest{Model: json.RawMessage(`{"id":"m"}`)}, noopBridge())
 		cancel()
 		if err != nil {
 			t.Fatalf("attempt %d: normal exit reported as failure: %v", i, err)
@@ -138,7 +138,7 @@ process.exitCode = 1;
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	err := Run(ctx, ProcessRequest{Model: map[string]any{"id": "m"}}, noopBridge())
+	err := Run(ctx, ProcessRequest{Model: json.RawMessage(`{"id":"m"}`)}, noopBridge())
 	if err == nil || err.Error() != "boom" {
 		t.Fatalf("want runtime_error message, got %v", err)
 	}
@@ -172,7 +172,7 @@ if (process.env.DATABASE_URL) {
 `)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := Run(ctx, ProcessRequest{Model: map[string]any{"id": "m"}}, noopBridge()); err != nil {
+	if err := Run(ctx, ProcessRequest{Model: json.RawMessage(`{"id":"m"}`)}, noopBridge()); err != nil {
 		if strings.Contains(err.Error(), "leaked") {
 			t.Fatal("backend environment leaked into the Agent runtime")
 		}

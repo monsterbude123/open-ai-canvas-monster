@@ -82,6 +82,8 @@ async function launchVite(port) {
     const args = process.versions.bun ? ["vite"] : [viteEntry];
     const child = spawn(command, [...args, "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
         cwd: process.cwd(),
+        // windowsHide: Windows 上不设它,拉起 vite dev server 会弹控制台窗口。
+        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
     });
     let log = "";
