@@ -7,6 +7,8 @@
 // 数据来源只有一处：管理台清单接口（`GET /api/admin/agent-runtimes`）。前端不再自带
 // 一份执行 Agent 白名单——清单里没启用的执行体，用户就选不到。
 
+import { decodeChannelModel } from "./channel-model";
+
 /** 执行体类型：内置执行体（随服务部署）或适配 CLI（依赖 PATH 上的外部命令）。 */
 export type AgentRuntimeType = "builtin" | "cli";
 
@@ -195,4 +197,43 @@ export function sidebarEntryVisible(params: { moduleEnabled: boolean; featureEna
     if (!params.featureEnabled) return false;
     if (!params.agentKey) return true;
     return agentRuntimeAllowsEntry(params.runtimes, params.agentKey);
+}
+
+/**
+ * 执行 Agent 的模型范围：绑定渠道 + 允许的模型 key 集合。
+ *
+ * 语义与后端一致（`agent_runtime_configs`）：允许集合为空 = 该渠道的模型都可选。
+ * 该执行 Agent 没有配置行时返回 undefined —— 未配置不施加范围限制。
+ */
+export type AgentRuntimeModelScope = {
+    channelId: string;
+    allowedModelKeys: string[];
+};
+
+export function agentRuntimeModelScope(runtimes: AgentRuntimeView[], key: string): AgentRuntimeModelScope | undefined {
+    const runtime = runtimes.find((item) => item.key === key);
+    if (!runtime) return undefined;
+    if (!runtime.configured) return undefined;
+    return { channelId: runtime.channelId, allowedModelKeys: [...(runtime.allowedModelKeys ?? [])] };
+}
+
+/**
+ * 按执行 Agent 的模型范围过滤模型选项。
+ *
+ * 选项值是 `渠道::模型` 编码（与配置目录同形，见 lib/channel-model.ts）：
+ *   - 范围里有渠道 → 只保留该渠道的模型；
+ *   - 范围里有允许集合 → 再按模型 key 收窄；
+ *   - 范围里的渠道为空（配置了但没绑渠道）→ 一个模型都不给。
+ * 没有范围（未选执行 Agent，或该执行 Agent 未配置）→ 原样返回。
+ */
+export function filterModelOptionsByAgentScope(options: string[], scope?: AgentRuntimeModelScope | null): string[] {
+    if (!scope) return options;
+    if (!scope.channelId) return [];
+    const allowed = new Set(scope.allowedModelKeys ?? []);
+    return options.filter((option) => {
+        const decoded = decodeChannelModel(option);
+        if (!decoded || decoded.channelId !== scope.channelId) return false;
+        if (allowed.size > 0 && !allowed.has(decoded.model)) return false;
+        return true;
+    });
 }

@@ -10,7 +10,18 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { agentRuntimeAllowsEntry, agentRuntimeDefaultModel, agentRuntimeRunConfig, agentRuntimeStatusMeta, parseAgentRuntimeList, selectableAgentRuntimes, sidebarEntryVisible, type AgentRuntimeView } from "../src/lib/agent-runtime.ts";
+import {
+    agentRuntimeAllowsEntry,
+    agentRuntimeDefaultModel,
+    agentRuntimeModelScope,
+    agentRuntimeRunConfig,
+    agentRuntimeStatusMeta,
+    filterModelOptionsByAgentScope,
+    parseAgentRuntimeList,
+    selectableAgentRuntimes,
+    sidebarEntryVisible,
+    type AgentRuntimeView,
+} from "../src/lib/agent-runtime.ts";
 
 const SRC_ROOT = fileURLToPath(new URL("../src", import.meta.url));
 const readSource = (relative: string) => readFileSync(join(SRC_ROOT, relative), "utf8");
@@ -154,4 +165,37 @@ test("管理页把不可用原因原样呈现：条目不隐藏、原因不吞�
     assert.ok(card.includes("agentRuntimeStatusMeta(runtime.status)"), "卡片必须显示可用性状态");
     assert.ok(page.includes("group.runtimes.map"), "清单按分组逐行渲染，不隐藏未接入的候选");
     assert.ok(page.includes("catch (cause)"), "保存失败必须把可读原因呈现出来，不静默吞掉");
+});
+
+test("执行 Agent 的模型范围：绑定渠道 + 允许模型集合；未配置的执行 Agent 不施加限制", () => {
+    const runtimes = [runtime({ key: "dramagon", type: "builtin", adapterKey: undefined, configured: false, channelId: "", allowedModelKeys: [] }), runtime({ key: "dsh", channelId: "CHANNEL_000001", allowedModelKeys: ["glm-5"] })];
+    assert.deepEqual(agentRuntimeModelScope(runtimes, "dsh"), { channelId: "CHANNEL_000001", allowedModelKeys: ["glm-5"] });
+    // 反例：未配置的执行 Agent 不该凭空得到一个范围。
+    assert.equal(agentRuntimeModelScope(runtimes, "dramagon"), undefined);
+    assert.equal(agentRuntimeModelScope(runtimes, "codex"), undefined, "清单里没有的执行 Agent 不该有范围");
+});
+
+test("模型范围过滤：跨渠道的模型不给，范围外的模型不给，范围内的留下；没有范围时原样返回", () => {
+    const options = ["CHANNEL_000001::glm-5", "CHANNEL_000001::qwen-3", "CHANNEL_000002::glm-5"];
+    assert.deepEqual(filterModelOptionsByAgentScope(options, { channelId: "CHANNEL_000001", allowedModelKeys: [] }), ["CHANNEL_000001::glm-5", "CHANNEL_000001::qwen-3"], "允许集合为空 = 该渠道的模型都可选");
+    assert.deepEqual(filterModelOptionsByAgentScope(options, { channelId: "CHANNEL_000001", allowedModelKeys: ["glm-5"] }), ["CHANNEL_000001::glm-5"], "允许集合收窄到指定模型");
+    assert.deepEqual(filterModelOptionsByAgentScope(options, { channelId: "CHANNEL_000009", allowedModelKeys: [] }), [], "渠道不匹配时一个都不给");
+    assert.deepEqual(filterModelOptionsByAgentScope(options, undefined), options, "没有范围时不做任何过滤");
+});
+
+test("面板的模型下拉按「本轮渠道 + 执行 Agent 范围」两道收窄，越界的模型不会发出去", () => {
+    const panel = readSource("components/canvas/canvas-cloud-agent-panel.tsx");
+    assert.ok(panel.includes("agentRuntimeModelScope(agentRuntimes, runConfigSelection)"), "模型下拉必须按选中执行 Agent 的配置范围收窄");
+    assert.ok(panel.includes("filterModelOptionsByAgentScope("), "模型下拉必须走范围过滤");
+    assert.ok(panel.includes("decodeChannelModel(option)?.channelId === runChannelId"), "模型下拉只列本轮运行渠道下的模型");
+    assert.ok(panel.includes('if (runConfigModel && !allowed.includes(runConfigModel)) setRunConfigModel("")'), "切换执行 Agent 后落在新范围外的选择要被清掉");
+});
+
+test("渠道模型编码规则只有一处来源：lib 与配置目录共用同一份", () => {
+    const lib = readSource("lib/agent-runtime.ts");
+    const options = readSource("stores/config-model-options.ts");
+    const channelModel = readSource("lib/channel-model.ts");
+    assert.ok(channelModel.includes('export const CHANNEL_MODEL_SEPARATOR = "::";'), "分隔符必须有唯一来源");
+    assert.ok(lib.includes('from "./channel-model"'), "lib 的范围判定必须用同一份编码规则");
+    assert.ok(options.includes('from "../lib/channel-model"'), "配置目录必须用同一份编码规则");
 });

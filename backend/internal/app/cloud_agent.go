@@ -425,6 +425,13 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	if err := s.RequireSkillAccess(userID); err != nil {
 		return nil, err
 	}
+	// 任务级模型归一 + 执行 Agent 配置绑定（02-15）：命名了已配置执行 Agent 的 run，
+	// 渠道与模型由该执行 Agent 的配置决定；任务级模型覆盖在这里归一成运行时认的
+	// 裸模型键。必须在请求校验之前——校验要求「带受管模型」，而配置里的默认模型
+	// 正是要补上的那一份。
+	if err := s.applyAgentRuntimeBinding(&req); err != nil {
+		return nil, err
+	}
 	if err := validateCloudAgentRequest(&req); err != nil {
 		return nil, err
 	}

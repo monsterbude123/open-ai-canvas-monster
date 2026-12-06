@@ -63,7 +63,7 @@ import {
     type AgentRun,
     type AgentRunConfig,
 } from "@/services/api/agent";
-import { agentRuntimeDefaultModel, agentRuntimeRunConfig, selectableAgentRuntimes, type AgentRuntimeView } from "@/lib/agent-runtime";
+import { agentRuntimeDefaultModel, agentRuntimeModelScope, agentRuntimeRunConfig, filterModelOptionsByAgentScope, selectableAgentRuntimes, type AgentRuntimeView } from "@/lib/agent-runtime";
 import { loadAgentRuntimes } from "@/services/api/agent-runtime";
 import { agentApprovalMatchesSettings, agentApprovalTargetGenerating } from "@/lib/canvas/agent-media-approval";
 import { appendAgentPromptPrefill, resolveAgentPromptPrefill } from "@/lib/canvas/agent-prompt-prefill";
@@ -126,6 +126,7 @@ import { resolveCloudAgentModel } from "@/lib/canvas/cloud-agent-model-restore";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { LEGACY_TEXT_THINKING_CONFIG } from "@/lib/text-thinking";
 import { encodeChannelModel, logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { decodeChannelModel } from "@/lib/channel-model";
 import { modelSupportsImageInspection, selectImageInspectionModel } from "@/lib/canvas/image-to-previs-agent";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -637,8 +638,13 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         const preferred = config.textModel || config.model || "";
         return textModels.includes(preferred) ? preferred : textModels[0] || "";
     }, [config, restoredModelResolution]);
-    // 任务级模型覆盖沿用面板既有的文本模型目录，不另造数据源。
-    const runConfigModelOptions = useMemo(() => selectableModelsByCapability(config, "text"), [config]);
+    // 任务级模型覆盖的可选集合：本轮运行的受管渠道下的文本模型，再按选中的执行 Agent
+    // 在管理台配置的范围收窄。两道收窄都对应后端的同一条判定——跨渠道的模型今天会被
+    // 运行时的模型标识校验拒掉，范围外的模型会被执行 Agent 的配置拒绝，所以这里不该
+    // 把它们列成可选项。
+    const runChannelId = resolveModelRequestConfig(config, selectedModel).channelId;
+    const baseRunConfigModelOptions = useMemo(() => selectableModelsByCapability(config, "text").filter((option) => decodeChannelModel(option)?.channelId === runChannelId), [config, runChannelId]);
+    const runConfigModelOptions = useMemo(() => filterModelOptionsByAgentScope(baseRunConfigModelOptions, agentRuntimeModelScope(agentRuntimes, runConfigSelection)), [baseRunConfigModelOptions, agentRuntimes, runConfigSelection]);
     // 执行 Agent 选项来源：管理台配置（唯一来源，前端不再自带白名单）。
     // 读不到配置不是错误：面板退回今天的行为，不列执行体、不发 runConfig 的 agent 键。
     useEffect(() => {
@@ -3336,7 +3342,13 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                                                         // 该模型不在用户可选目录里时不硬塞（会在用户自己的渠道上跑不存在的模型）。
                                                         const configured = agentRuntimeDefaultModel(agentRuntimes, next);
                                                         const configuredId = configured.modelKey && configured.channelId ? encodeChannelModel(configured.channelId, configured.modelKey) : "";
-                                                        if (configuredId && runConfigModelOptions.includes(configuredId)) setRunConfigModel(configuredId);
+                                                        const allowed = filterModelOptionsByAgentScope(baseRunConfigModelOptions, agentRuntimeModelScope(agentRuntimes, next));
+                                                        if (configuredId && allowed.includes(configuredId)) {
+                                                            setRunConfigModel(configuredId);
+                                                            return;
+                                                        }
+                                                        // 原来的选择落在新范围外 → 清掉：不把范围外的模型跟着发出去。
+                                                        if (runConfigModel && !allowed.includes(runConfigModel)) setRunConfigModel("");
                                                     }}
                                                     onModelChange={setRunConfigModel}
                                                     models={runConfigModelOptions}
