@@ -66,28 +66,22 @@ func TestAgentRuntimeRegistryListsBuiltinAndPendingCandidates(t *testing.T) {
 
 // TestAgentRuntimeRegistryPendingCandidatesAreNotResolvableRuntimes 断言候选清单与
 // 可解析的 runtime 注册表各守其位：
-//   - 内置执行体（已接入）必须能被 resolveRuntime 解析；
-//   - CLI 型是内置执行体的适配器（靠 runConfig.agent 选择），不是独立的 runtime，
-//     更不能把未接入的候选登记进注册表——登记进去等于宣称「可被 Run 解析」，
+//   - 已接入的执行体（内置或 CLI 型）必须能被 resolveRuntime 解析：CLI 型接入生产
+//     路径后有**自己的入口**（DSH 执行体就是注册表里的第二个 key），选中即切到那个
+//     执行形态；
+//   - 尚未接入的候选不能登记进注册表——登记进去等于宣称「可被 Run 解析」，
 //     而 scripts/verify-team-mailbox-e2e.mjs 会按注册表 key 真跑一次 runtime 切换。
 func TestAgentRuntimeRegistryPendingCandidatesAreNotResolvableRuntimes(t *testing.T) {
 	for _, descriptor := range ListRuntimeDescriptors() {
 		_, err := resolveRuntime(descriptor.Key)
-		switch descriptor.Type {
-		case RuntimeTypeBuiltin:
-			if descriptor.Integration != RuntimeIntegrationReady {
-				if err == nil {
-					t.Fatalf("未接入的内置候选 %q 不应出现在可解析的 runtime 注册表里", descriptor.Key)
-				}
-				continue
-			}
-			if err != nil {
-				t.Fatalf("已接入的内置执行体 %q 解析失败：%v", descriptor.Key, err)
-			}
-		case RuntimeTypeCLI:
+		if descriptor.Integration != RuntimeIntegrationReady {
 			if err == nil {
-				t.Fatalf("CLI 型执行体 %q 是适配器，不应作为独立 runtime 登记进注册表", descriptor.Key)
+				t.Fatalf("未接入的候选 %q 不应出现在可解析的 runtime 注册表里", descriptor.Key)
 			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("已接入的执行体 %q 解析失败：%v", descriptor.Key, err)
 		}
 	}
 	for key := range runtimeRegistry {
@@ -95,8 +89,8 @@ func TestAgentRuntimeRegistryPendingCandidatesAreNotResolvableRuntimes(t *testin
 		if !ok {
 			t.Fatalf("runtime 注册表里的 %q 没有对应的候选描述", key)
 		}
-		if descriptor.Type != RuntimeTypeBuiltin {
-			t.Fatalf("runtime 注册表里的 %q 不是内置执行体", key)
+		if descriptor.Integration != RuntimeIntegrationReady {
+			t.Fatalf("runtime 注册表里的 %q 尚未接入生产路径", key)
 		}
 	}
 }

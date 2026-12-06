@@ -174,23 +174,12 @@ const AGENT_RUN_CONFIG_KEYS = ["runtime", "agent", "model", "workspace"] as cons
 
 /**
  * 任务级「执行 Agent」选择——产品面上只有一个概念（REQ-08：指定执行它的 Agent）。
- * 旧 pi 执行进程已退役，dramagon 是唯一 runtime（后端默认）；dsh = 骨架拉起 DSH CLI。
+ * 选项来源只有一处：管理台清单（`GET /api/admin/agent-runtimes`，见
+ * `lib/agent-runtime.ts` 的 `agentRuntimeRunConfig`）。前端不再自带一份执行 Agent
+ * 白名单：那正是「选了等于没选」的标签来源。
+ *
  * runtime / adapter 的解析是后端内部细节，不暴露给用户（D-16：共用同一份配置形状）。
  */
-export type ExecutionAgent = "dsh";
-
-/** 选择器选项：dsh = Dramagon 骨架拉起 DSH CLI（需运行环境支持）。「自动」= 后端默认 dramagon。 */
-export const EXECUTION_AGENT_OPTIONS = ["dsh"] as const;
-
-/** 执行 Agent → 内部 RunConfig 的映射：dsh 走 Dramagon 骨架的 DSH 适配器。 */
-export function executionAgentRunConfig(agent: ExecutionAgent | "" | null | undefined): AgentRunConfig | undefined {
-    switch (agent) {
-        case "dsh":
-            return { runtime: "dramagon", agent: "dsh" };
-        default:
-            return undefined;
-    }
-}
 
 /**
  * 把面板的选择态收敛成请求里的 `runConfig`。

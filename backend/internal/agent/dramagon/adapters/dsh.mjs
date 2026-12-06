@@ -194,6 +194,61 @@ function messageOf(error) {
 
 const DEFAULT_MCP_SERVER = "yingce";
 
+// ── DSH 运行期事实（与影策 profile 的注入契约逐字对齐）────────────────────────
+// deploy/dsh/profile-yingce/cordis.patch.yml:17-28 声明 Go 每次 run 必须注入这八项：
+// profile 只声明拓扑，值全部来自 run 时注入（profile 里没有渠道 ID / origin / SKU）。
+// 缺任一项时响亮失败并说明缺哪一项，不静默用默认值——缺了就是治理面断链
+// （模型流量不走系统渠道代理、工具不走 MCP 通道）。
+export const RUNTIME_FACT_ENV = [
+  "YINGCE_BACKEND_ORIGIN",
+  "YINGCE_SYSTEM_CHANNEL_ID",
+  "YINGCE_SYSTEM_MODEL_ID",
+  "YINGCE_API_KEY",
+  "YINGCE_MCP_BRIDGE_CMD",
+  "YINGCE_MCP_BRIDGE_ARGS",
+  "YINGCE_MCP_USER_ID",
+  "YINGCE_MCP_RUN_ID",
+];
+
+// DSH 子进程环境的基础白名单：只有执行 CLI 需要的非敏感变量。宿主环境整体不进
+// 子进程——凭据形状的变量里只保留 YINGCE_API_KEY，它就是本次 run 的模型流量凭据。
+// CANVAS_BACKEND_DATA_DIR / CANVAS_AUTO_MIGRATE 是 MCP 执行桥（Go 进程）要的：它必须
+// 打开与后端同一个数据目录，否则工具闸会落到空库上。
+// YINGCE_MCP_SERVER_PATH 是影策 MCP server 的绝对路径：profile 的缺省值是仓库相对
+// 路径，DSH 子进程的工作目录不是仓库根，解析不到那个文件。
+const BASE_ENV_NAMES = ["PATH", "HOME", "TMPDIR", "NODE_ENV", "LANG", "DSH_HOME", "CANVAS_BACKEND_DATA_DIR", "CANVAS_AUTO_MIGRATE", "YINGCE_MCP_SERVER_PATH"];
+
+// missingRuntimeFacts 列出本次 run 缺哪几项运行期事实。
+// YINGCE_MCP_BRIDGE_ARGS 允许为空（没有额外参数就是没有参数），其余必须非空。
+export function missingRuntimeFacts(env) {
+  const missing = [];
+  for (const name of RUNTIME_FACT_ENV) {
+    const value = env?.[name];
+    if (value === undefined || value === null) {
+      missing.push(name);
+      continue;
+    }
+    if (name === "YINGCE_MCP_BRIDGE_ARGS") continue;
+    if (String(value).trim() === "") missing.push(name);
+  }
+  return missing;
+}
+
+// dshChildEnv 组装 DSH 子进程环境：基础白名单 + 本次 run 的运行期事实。
+// 不透传宿主的其余变量：子进程只拿到它需要的东西。
+export function dshChildEnv(env) {
+  const child = {};
+  for (const name of BASE_ENV_NAMES) {
+    const value = env?.[name];
+    if (value !== undefined && value !== null) child[name] = String(value);
+  }
+  for (const name of RUNTIME_FACT_ENV) {
+    const value = env?.[name];
+    if (value !== undefined && value !== null) child[name] = String(value);
+  }
+  return child;
+}
+
 // mcpToolNameOf 把 DSH 侧的 MCP 工具名（mcp__<server>__<rawName>）还原成影策工具名；
 // 不是该 server 的工具返回 null（DSH 自带的 read 等原生工具不归影策治理）。
 export function mcpToolNameOf(tool, serverName = DEFAULT_MCP_SERVER) {
@@ -369,6 +424,16 @@ export function createDshAdapter(options = {}) {
       const profile = (env.YINGCE_DSH_PROFILE ?? "").trim() || DEFAULT_PROFILE;
       const args = ["--profile", profile, "--json", task];
 
+      // 运行期事实齐备才拉起：缺哪一项就说哪一项，不静默用默认值顶。
+      const missing = missingRuntimeFacts(env);
+      if (missing.length > 0) {
+        emit({
+          event: "runtime_error",
+          message: `DSH 运行期事实缺失：${missing.join("、")}（本次 run 必须注入这些环境变量）`,
+        });
+        return;
+      }
+
       // 版本不够 / 探测不出版本时响亮失败，绝不静默空转（旧版 headless 不认 --json，
       // 会以退出码 0 + 零事件结束）。dsh 不在 PATH 上时放行给下面的真实 spawn，
       // 由它产出统一的 `dsh spawn failed`。
@@ -396,7 +461,7 @@ export function createDshAdapter(options = {}) {
         }
       };
       try {
-        child = spawnFn("dsh", args, { stdio: ["ignore", "pipe", "pipe"] });
+        child = spawnFn("dsh", args, { stdio: ["ignore", "pipe", "pipe"], env: dshChildEnv(env) });
       } catch (error) {
         await closeChannel();
         emit({ event: "runtime_error", message: `dsh spawn failed: ${messageOf(error)}` });

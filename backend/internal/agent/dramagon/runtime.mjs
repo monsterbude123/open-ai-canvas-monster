@@ -162,6 +162,18 @@ async function runLLMTurn(request, llm, { writeEvent, llmCall, exit, bridge, pos
   }
 }
 
+// adapterNameOf 从请求里解析点名的 adapter：空串 = 没点名。
+// 字段存在但不是字符串是协议违约：响亮失败，不当成「没点名」（否则一次拼错的
+// adapter 会静默变成别的执行形态）。
+export function adapterNameOf(request) {
+  const raw = request?.adapter;
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw !== "string") {
+    throw new Error("Agent runtime request field adapter must be a string");
+  }
+  return raw.trim();
+}
+
 // createRuntimeHost 组装骨架的行协议分发面（照 mcp-server.mjs 的 createMcpServer 模式）：
 // registry / emit / exit 可注入，测试用自建注册表与收集器驱动同一段分发逻辑，
 // 不起子进程、不写真实 stdout；缺省参数就是进程形态。
@@ -178,6 +190,9 @@ export function createRuntimeHost(options = {}) {
   const postEvent = typeof options.postEvent === "function" ? options.postEvent : postBridgeEvent;
   // maxSteps 是桥执行环的模型步上限（缺省 12）；测试用它驱动「上限用尽」分支。
   const maxSteps = options.maxSteps;
+  // preferAdapter 是 adapter 优先形态（runtime-dsh.mjs）：请求点了名 adapter 时先跑它，
+  // 而不是先走桥环。既有入口（runtime.mjs）不设它，桥优先的既定设计一个字不改。
+  const preferAdapter = options.preferAdapter === true;
 
   // 宿主级协议错误（畸形输入、未知 adapter、未实现 adapter、执行位不支持）直接发
   // runtime_error，不经过 adapter 投影——它们不是 runtime 原生事件。
@@ -213,6 +228,20 @@ export function createRuntimeHost(options = {}) {
       fail(messageOf(error));
       return;
     }
+    // adapter 优先形态：请求点了名 adapter 就先跑它（第二执行体 DSH 走这条）。
+    // 没点名时行为与今天逐字不变——仍然桥环。
+    if (preferAdapter) {
+      let named;
+      try {
+        named = adapterNameOf(request);
+      } catch (error) {
+        fail(messageOf(error));
+        return;
+      }
+      if (named !== "") {
+        return runAdapter(request, named);
+      }
+    }
     if (bridge && modelIdOf(request) !== "") {
       // 桥齐备就走桥回调环（生产唯一路径）：模型步与工具步都经 /model /tool，模型流量
       // 落在 run 上指定的受管渠道。带 llm 也不走直连——桥在时直连会绕过计费切面与工具治理。
@@ -221,30 +250,36 @@ export function createRuntimeHost(options = {}) {
     if (llm) {
       return runLLMTurn(request, llm, { writeEvent, llmCall, exit, bridge, postEvent });
     }
-    if (request.adapter !== undefined && typeof request.adapter !== "string") {
-      fail("Agent runtime request field adapter must be a string");
+    let named;
+    try {
+      named = adapterNameOf(request);
+    } catch (error) {
+      fail(messageOf(error));
       return;
     }
-    const name = typeof request.adapter === "string" && request.adapter.trim() !== ""
-      ? request.adapter.trim()
-      : DEFAULT_ADAPTER;
+    return runAdapter(request, named === "" ? DEFAULT_ADAPTER : named);
+  }
+
+  // runAdapter 按名字取 adapter 并执行它：未知 adapter、执行位不支持、未实现的
+  // adapter 一律响亮失败，绝不静默降级。
+  function runAdapter(request, name) {
     let adapter;
     try {
       adapter = resolveAdapter(adapters, name);
     } catch {
       fail(`unknown Agent runtime adapter: ${name}`);
-      return;
+      return undefined;
     }
     // 执行位守门：registry 只允许 local | container，但本宿主只实现了 local。
     // 声明 container 的 adapter 在这里响亮失败，绝不静默降级成 local 直跑——
     // 静默降级会让「起容器入内执行」的声明变成宿主内直跑，隔离边界被无声撕掉。
     if (adapter.execution === "container") {
       fail(`Agent runtime adapter ${name}: execution "container" is declared but this runtime host only supports "local"`);
-      return;
+      return undefined;
     }
     if (typeof adapter.run !== "function") {
       fail(`Agent runtime adapter ${name} is declared but not implemented`);
-      return;
+      return undefined;
     }
     // run 的两种形态（见 adapters/registry.mjs）：返回 Promise 的 adapter 自己投影并通过
     // emit 写出契约事件；返回原生事件序列的由宿主逐条 project 后写出。

@@ -7,9 +7,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 
+	agentruntime "yingce/backend/internal/agent/runtime"
 	agenttool "yingce/backend/internal/agent/tool"
 )
 
@@ -80,6 +85,18 @@ func (s *Service) buildEnhancedPiRequest(ctx context.Context, params EnhancedPiR
 		runtimeName, agentName, modelOverride, workspaceName = resolved.Runtime, resolved.Agent, resolved.Model, resolved.Workspace
 	}
 
+	// 选 DSH 执行体时装配它的运行期事实（非敏感）。事实齐备才拉起：DSH 的模型流量
+	// 与工具通道都靠这些事实落到影策的治理面上，缺项时响亮失败，不静默用默认值。
+	// 其它执行形态不带这份事实，请求与子进程环境与今天逐字不变。
+	var dshFacts *agentruntime.DSHRuntimeFacts
+	if runtimeName == agentruntime.DSHRuntimeKey {
+		facts, err := buildDshRuntimeFacts(params)
+		if err != nil {
+			return cloudAgentPiProcessRequest{}, err
+		}
+		dshFacts = facts
+	}
+
 	// 10. 组装完整请求
 	// 七个 Node 原生载荷字段用 json.RawMessage 承载（Go 侧从不解析其内容，只原样转发）：
 	// 既满足「协议边界不用 untyped map」的架构门禁，又让 Node 侧收到的 JSON 逐字节不变。
@@ -130,6 +147,9 @@ func (s *Service) buildEnhancedPiRequest(ctx context.Context, params EnhancedPiR
 		// 任务级 Agent（Node 侧 adapter 注册表的 key）与工作空间标识
 		Adapter:   agentName,
 		Workspace: workspaceName,
+
+		// DSH 执行形态的运行期事实（非敏感）；非 DSH 形态为 nil。
+		DSH: dshFacts,
 
 		// 会话信息：只传数据库里的快照。会话文件与工作目录由运行时在自己的
 		// 临时目录里创建，独立容器里没有服务端的数据目录。
@@ -247,4 +267,79 @@ func cloudAgentModelInputKinds(req CloudAgentRequest) []string {
 		return []string{"text", "image"}
 	}
 	return []string{"text"}
+}
+
+// buildDshRuntimeFacts 装配 DSH 执行形态的运行期事实：系统渠道 ID、模型 SKU、后端
+// origin、MCP 桥坐标与本次 run 的身份。全部是非敏感事实——密钥不在这里，API Key
+// 只经进程环境注入本次 run，不进请求 JSON（D-19）。
+//
+// 缺任一项时响亮失败并点名缺哪一项：DSH 的模型流量（系统渠道代理）与工具通道
+// （MCP 声明与执行桥）都靠这些事实落到影策的治理面上，缺了就必须停，不能用默认值顶。
+func buildDshRuntimeFacts(params EnhancedPiRequestParams) (*agentruntime.DSHRuntimeFacts, error) {
+	request := params.RuntimeState.Request
+	facts := &agentruntime.DSHRuntimeFacts{
+		BackendOrigin:   cloudAgentBackendOrigin(),
+		SystemChannelID: strings.TrimSpace(request.ChannelID),
+		SystemModelID:   strings.TrimSpace(request.ChannelModelKey),
+		MCPBridgeCmd:    cloudAgentMCPBridgeCommand(),
+		// 执行桥参数：身份由入口固定（YINGCE_MCP_USER_ID / YINGCE_MCP_RUN_ID），
+		// 参数里不得含 --declare——MCP 客户端拉起的桥实例不能自己声明待执行调用。
+		MCPBridgeArgs: "",
+		UserID:        strings.TrimSpace(params.UserID),
+		RunID:         strings.TrimSpace(params.RunID),
+	}
+	missing := make([]string, 0, 6)
+	if facts.BackendOrigin == "" {
+		missing = append(missing, "YINGCE_BACKEND_ORIGIN")
+	}
+	if facts.SystemChannelID == "" {
+		missing = append(missing, "YINGCE_SYSTEM_CHANNEL_ID")
+	}
+	if facts.SystemModelID == "" {
+		missing = append(missing, "YINGCE_SYSTEM_MODEL_ID")
+	}
+	if facts.MCPBridgeCmd == "" {
+		missing = append(missing, "YINGCE_MCP_BRIDGE_CMD")
+	}
+	if facts.UserID == "" {
+		missing = append(missing, "YINGCE_MCP_USER_ID")
+	}
+	if facts.RunID == "" {
+		missing = append(missing, "YINGCE_MCP_RUN_ID")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("DSH 执行形态缺少运行期事实：%s", strings.Join(missing, "、"))
+	}
+	return facts, nil
+}
+
+// cloudAgentBackendOrigin 解析影策后端 origin：显式环境变量优先；缺省按本进程的
+// 监听地址推出回环 origin——DSH 子进程与后端同机时它就是可达地址。
+func cloudAgentBackendOrigin() string {
+	if origin := strings.TrimSpace(os.Getenv("YINGCE_BACKEND_ORIGIN")); origin != "" {
+		return strings.TrimRight(origin, "/")
+	}
+	address := strings.TrimSpace(os.Getenv("CANVAS_BACKEND_ADDR"))
+	if address == "" {
+		address = ":8080"
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return ""
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// cloudAgentMCPBridgeCommand 定位 MCP 执行桥可执行文件：与本服务可执行文件同目录
+// （镜像里是 /usr/local/bin/{yingce-backend,mcp-stdio}）。定位不到就返回空，由调用方
+// 响亮失败——不能让 DSH 在没有执行桥的情况下静默跑起来。
+func cloudAgentMCPBridgeCommand() string {
+	executable, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(executable), "mcp-stdio")
 }

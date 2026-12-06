@@ -36,12 +36,23 @@ func llmConfigFromEnv() *agentruntime.LLMConfig {
 	return &agentruntime.LLMConfig{BaseURL: baseURL, APIKey: apiKey, Model: model}
 }
 
+// dshAPIKeyFromEnv 读取系统渠道代理的 API Key（明文）。
+//
+// 密钥只经进程环境传递：请求 JSON 里既没有明文也没有哈希（D-19）。它只在拉起
+// DSH 执行形态时随进程环境注入本次 run，不落盘、不写日志、不进 URL。
+func dshAPIKeyFromEnv() string {
+	return strings.TrimSpace(os.Getenv("YINGCE_API_KEY"))
+}
+
 func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, bridge cloudAgentPiBridge) error {
 	// request 已是 agentruntime.ProcessRequest（别名），无需逐字段搬运。
 	runtimeRequest := request
 	runtimeRequest.LLM = llmConfigFromEnv()
+	secrets := agentruntime.RunSecrets{APIKey: dshAPIKeyFromEnv()}
 	if endpoint := strings.TrimSpace(os.Getenv("YINGCE_AGENT_URL")); endpoint != "" {
+		// 独立 agent 服务形态：密钥不进请求 JSON（请求体只带非敏感事实），
+		// 那边的密钥由 agent 容器环境提供。
 		return yingceagent.Run(ctx, endpoint, os.Getenv("YINGCE_AGENT_TOKEN"), os.Getenv("YINGCE_AGENT_BRIDGE_HOST"), runtimeRequest, agentruntime.Bridge(bridge))
 	}
-	return agentruntime.Run(ctx, runtimeRequest, agentruntime.Bridge(bridge))
+	return agentruntime.RunWithSecrets(ctx, runtimeRequest, agentruntime.Bridge(bridge), secrets)
 }

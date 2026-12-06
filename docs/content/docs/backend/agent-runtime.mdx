@@ -98,6 +98,41 @@ graph TD
 
 无桥时（独立运行形态：e2e / 本地直跑）运行时才是模型文本的唯一来源，此时照发。
 
+## 两种执行形态
+
+任务级的「执行 Agent」选谁，决定这一轮由哪个执行形态跑完。两个形态都经过同一套治理
+（模型流量走系统渠道代理、工具走 MCP 通道，计费切面与工具闸都在 Go 侧）：
+
+| 形态 | runtime key | 入口 | 谁执行这一轮 |
+| --- | --- | --- | --- |
+| 内置执行体 | `dramagon` | `runtime.mjs` | 影策自研的桥环：模型步与工具步都回调宿主 |
+| DSH 执行体 | `dsh` | `runtime-dsh.mjs` | DSH CLI：adapter 优先分发，DSH 自己跑模型与工具 |
+
+两个入口的分发差别只有一处：DSH 形态里请求点了名 adapter 就先跑它；没点名时行为与
+内置形态逐字不变（仍然桥环）。注册表（`internal/agent/runtime/runtime.go`）是唯一的
+解析入口：未知标识是明确错误，不静默回退。
+
+### DSH 执行形态的运行期事实
+
+DSH 形态的模型流量走影策系统渠道代理、工具走 MCP 声明通道，两条都在 Go 侧——DSH
+不直连上游。Go 每次 run 必须把下列事实注入 DSH 子进程环境（值全部来自 run 时注入，
+profile 里没有渠道 ID / origin / SKU）：
+
+| 变量 | 含义 |
+| --- | --- |
+| `YINGCE_BACKEND_ORIGIN` | 影策后端 origin（默认按后端监听地址推回环地址，跨机部署要显式配） |
+| `YINGCE_SYSTEM_CHANNEL_ID` | 本次 run 的系统渠道 ID |
+| `YINGCE_SYSTEM_MODEL_ID` | 本次 run 的模型 SKU |
+| `YINGCE_API_KEY` | 系统渠道代理的 API Key（**只经进程环境注入**，不进请求 JSON、不落盘、不写日志、不进 URL） |
+| `YINGCE_MCP_BRIDGE_CMD` | MCP 执行桥可执行文件（`cmd/mcp-stdio` 的产物，与后端可执行文件同目录） |
+| `YINGCE_MCP_BRIDGE_ARGS` | 执行桥参数（身份由入口固定；不得含 `--declare`） |
+| `YINGCE_MCP_USER_ID` / `YINGCE_MCP_RUN_ID` | 本次 run 的用户 / 运行身份（执行桥入口固定身份用） |
+
+缺任一项时响亮失败并点名缺哪一项，不静默用默认值。运维侧的配套条件：`dsh`
+（≥ 0.2.2-rc.5）在后端进程的 PATH 上、`DSH_HOME` 指向影策 profile 所在目录
+（`$DSH_HOME/profiles/yingce`）、系统渠道的 API Key 鉴权通道已开启且后端进程带
+`YINGCE_API_KEY`。
+
 ## 适配器注册表
 
 注册表在注册期校验声明与实现的一致性：声明了某项能力却没有对应实现，直接报错且不登记。

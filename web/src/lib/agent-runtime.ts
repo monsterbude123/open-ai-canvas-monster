@@ -144,14 +144,20 @@ export function agentRuntimeStatusMeta(status: AgentRuntimeStatus): { label: str
 /**
  * 执行 Agent → 任务级 runConfig。
  *
- * 内置执行体：runtime = 自身 key；适配 CLI：runtime = 内置宿主 runtime，agent = adapterKey
- * （与既有 `executionAgentRunConfig("dsh")` 的形状一致：{ runtime: "dramagon", agent: "dsh" }）。
+ * 内置执行体：runtime = 自身 key。
+ * 已接入生产路径的 CLI 执行体（integration = "ready"）：runtime = 自身 key ——
+ * 服务端注册表里它有**自己的入口**（DSH 执行体是注册表里的第二个 runtime key），
+ * 选中即切到那个执行形态，不是「同一个 runtime 换 adapter」那种假切换。
+ * 尚未生产化的候选（integration = "pending"）：runtime = 内置宿主 runtime、
+ * agent = adapterKey —— 它们还没有自己的入口。
+ *
  * 清单里找不到该执行体时返回 undefined：不静默回退到别的执行体。
  */
 export function agentRuntimeRunConfig(runtimes: AgentRuntimeView[], key: string): AgentRuntimeRunConfig | undefined {
     const runtime = runtimes.find((item) => item.key === key);
     if (!runtime) return undefined;
     if (runtime.type === "builtin") return { runtime: runtime.key };
+    if (runtime.integration === "ready") return { runtime: runtime.key };
     if (!runtime.adapterKey) return undefined;
     const host = runtimes.find((item) => item.type === "builtin");
     if (!host) return undefined;

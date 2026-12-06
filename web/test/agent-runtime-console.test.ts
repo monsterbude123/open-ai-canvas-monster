@@ -74,14 +74,20 @@ test("可选执行体只列已启用、依赖齐备且已接入生产路径的",
     );
 });
 
-test("执行 Agent → runConfig：CLI 走内置宿主 + adapter，内置执行体自身；清单里没有就不映射", () => {
+test("执行 Agent → runConfig：已接入生产路径的执行体各自切到自己的 runtime；清单里没有就不映射", () => {
     const runtimes = [builtin, runtime({ key: "dsh" })];
-    assert.deepEqual(agentRuntimeRunConfig(runtimes, "dsh"), { runtime: "dramagon", agent: "dsh" });
+    // DSH 是服务端注册表里的第二个 runtime key（自己的入口），不是「同一个 runtime 换 adapter」。
+    assert.deepEqual(agentRuntimeRunConfig(runtimes, "dsh"), { runtime: "dsh" });
     assert.deepEqual(agentRuntimeRunConfig(runtimes, "dramagon"), { runtime: "dramagon" });
     // 反例：找不到就返回 undefined，不静默回退到别的执行体。
     assert.equal(agentRuntimeRunConfig(runtimes, "codex"), undefined);
     // 未选执行 Agent（空串）= 不产生 agent 键：模型覆盖仍然独立生效。
     assert.equal(agentRuntimeRunConfig(runtimes, ""), undefined);
+});
+
+test("尚未生产化的候选执行体仍走内置宿主 + adapter（它还没有自己的 runtime 入口）", () => {
+    const runtimes = [builtin, runtime({ key: "codex", adapterKey: "codex", integration: "pending", status: "not_integrated" })];
+    assert.deepEqual(agentRuntimeRunConfig(runtimes, "codex"), { runtime: "dramagon", agent: "codex" });
 });
 
 test("默认模型取配置里的 default_model_key，并带上它所属的渠道（前端模型 id 需要渠道前缀）", () => {

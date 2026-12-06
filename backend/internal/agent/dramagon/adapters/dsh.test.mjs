@@ -9,20 +9,39 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { Readable } from "node:stream";
+
+import { createDshRuntime } from "../runtime-dsh.mjs";
 
 import {
   MIN_DSH_VERSION,
+  RUNTIME_FACT_ENV,
   TRANSLATORS,
   compareDshVersions,
   createDeclarationChannel,
   createDshAdapter,
   dshAdapter,
+  dshChildEnv,
   mcpDeclarationOf,
   mcpToolNameOf,
+  missingRuntimeFacts,
   parseDshVersion,
 } from "./dsh.mjs";
 import { CAPABILITIES, createRegistry, listAdapters, registerAdapter, resolveAdapter } from "./registry.mjs";
+
+// 本次 run 的运行期事实（Go 侧每次 run 注入的八项）：profile 只声明拓扑，值全部
+// 来自 run 时注入。测试里给出真实形状的值，缺项的行为另有专门用例。
+const RUNTIME_FACTS = {
+  YINGCE_BACKEND_ORIGIN: "http://127.0.0.1:8080",
+  YINGCE_SYSTEM_CHANNEL_ID: "CHANNEL_000001",
+  YINGCE_SYSTEM_MODEL_ID: "glm-5",
+  YINGCE_API_KEY: "yck-test-key",
+  YINGCE_MCP_BRIDGE_CMD: "/usr/local/bin/mcp-stdio",
+  YINGCE_MCP_BRIDGE_ARGS: "",
+  YINGCE_MCP_USER_ID: "user-1",
+  YINGCE_MCP_RUN_ID: "run-1",
+};
 
 // backend/internal/agent/contract/events.go 的 12 个 EventKind。
 const CONTRACT_EVENT_KINDS = [
@@ -251,7 +270,7 @@ test("run 拉起 dsh 并翻译 NDJSON，profile 取自环境变量", async () =>
       "",
     ],
   });
-  const adapter = createDshAdapter({ spawn, env: {} });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "  hello  " }, emit);
 
@@ -269,7 +288,7 @@ test("run 拉起 dsh 并翻译 NDJSON，profile 取自环境变量", async () =>
 
 test("run 的 profile 可被环境变量覆盖", async () => {
   const spawn = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s1", cwd: "/tmp" })] });
-  const adapter = createDshAdapter({ spawn, env: { YINGCE_DSH_PROFILE: "headless" } });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS, YINGCE_DSH_PROFILE: "headless" } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
   assert.deepEqual(spawn.calls[0].args, ["--profile", "headless", "--json", "hi"]);
@@ -279,7 +298,7 @@ test("run 的 profile 可被环境变量覆盖", async () => {
 
 test("run 在零投影事件时不补 settled（防进程空转被判成功）", async () => {
   const spawn = fakeSpawn({ lines: [], exitCode: 0 });
-  const adapter = createDshAdapter({ spawn, env: {} });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hello" }, emit);
 
@@ -291,7 +310,7 @@ test("run 在零投影事件时不补 settled（防进程空转被判成功）",
 
 test("run 在有投影事件但未发 settled 时补发 settled", async () => {
   const spawn = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s1", cwd: "/tmp" })], exitCode: 0 });
-  const adapter = createDshAdapter({ spawn, env: {} });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hello" }, emit);
 
@@ -301,7 +320,7 @@ test("run 在有投影事件但未发 settled 时补发 settled", async () => {
 });
 
 test("run 把 stderr、失败退出码与 spawn 失败都发成 runtime_error", async () => {
-  const stderrCase = createDshAdapter({ spawn: fakeSpawn({ stderr: "dsh: E_MODEL: boom\n", exitCode: 1 }), env: {} });
+  const stderrCase = createDshAdapter({ spawn: fakeSpawn({ stderr: "dsh: E_MODEL: boom\n", exitCode: 1 }), env: { ...RUNTIME_FACTS } });
   const first = collect();
   await stderrCase.run({ prompt: "hello" }, first.emit);
   assert.equal(first.events[0].event, "runtime_error");
@@ -309,19 +328,19 @@ test("run 把 stderr、失败退出码与 spawn 失败都发成 runtime_error", 
 
   // 静默崩溃：没有错误事件也没有 stderr，不能被 settled 兜底掩盖成成功。
   // 发过 runtime_error 后不补 settled——否则 ReadOutput 的 lastError 会被 settled 掩盖。
-  const silent = createDshAdapter({ spawn: fakeSpawn({ exitCode: 1 }), env: {} });
+  const silent = createDshAdapter({ spawn: fakeSpawn({ exitCode: 1 }), env: { ...RUNTIME_FACTS } });
   const second = collect();
   await silent.run({ prompt: "hello" }, second.emit);
   assert.deepEqual(kindsOf(second.events), ["runtime_error"]);
   assert.match(second.events[0].message, /exited with code 1/);
 
-  const errored = createDshAdapter({ spawn: fakeSpawn({ spawnError: new Error("ENOENT") }), env: {} });
+  const errored = createDshAdapter({ spawn: fakeSpawn({ spawnError: new Error("ENOENT") }), env: { ...RUNTIME_FACTS } });
   const third = collect();
   await errored.run({ prompt: "hello" }, third.emit);
   assert.deepEqual(kindsOf(third.events), ["runtime_error"]);
   assert.match(third.events[0].message, /dsh spawn failed: ENOENT/);
 
-  const thrown = createDshAdapter({ spawn: fakeSpawn({ throws: new Error("EACCES") }), env: {} });
+  const thrown = createDshAdapter({ spawn: fakeSpawn({ throws: new Error("EACCES") }), env: { ...RUNTIME_FACTS } });
   const fourth = collect();
   await thrown.run({ prompt: "hello" }, fourth.emit);
   assert.deepEqual(kindsOf(fourth.events), ["runtime_error"]);
@@ -330,7 +349,7 @@ test("run 把 stderr、失败退出码与 spawn 失败都发成 runtime_error", 
 
 test("run 拒绝空 task，不拉起进程", async () => {
   const spawn = fakeSpawn();
-  const adapter = createDshAdapter({ spawn, env: {} });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS } });
   for (const request of [{}, { prompt: "" }, { prompt: "   " }, { prompt: 42 }, null]) {
     const { events, emit } = collect();
     await adapter.run(request, emit);
@@ -360,7 +379,7 @@ test("run 在 dsh 版本低于要求时响亮失败且不拉起进程", async ()
   const probes = [];
   const adapter = createDshAdapter({
     spawn,
-    env: {},
+    env: { ...RUNTIME_FACTS },
     versionProbe: (command) => {
       probes.push(command);
       return {
@@ -384,7 +403,7 @@ test("run 在 dsh 版本低于要求时响亮失败且不拉起进程", async ()
 test("run 在探测不到版本时响亮失败；dsh 不在 PATH 时交给真实 spawn 报 spawn failed", async () => {
   const unparsable = createDshAdapter({
     spawn: fakeSpawn(),
-    env: {},
+    env: { ...RUNTIME_FACTS },
     versionProbe: () => ({ ok: false, reason: 'dsh --version 没有给出可解析的版本号: ""' }),
   });
   const first = collect();
@@ -398,7 +417,7 @@ test("run 在探测不到版本时响亮失败；dsh 不在 PATH 时交给真实
   const missingSpawn = fakeSpawn({ spawnError: new Error("ENOENT") });
   const missing = createDshAdapter({
     spawn: missingSpawn,
-    env: {},
+    env: { ...RUNTIME_FACTS },
     versionProbe: () => ({ ok: false, missing: true, reason: "dsh --version 无法执行: spawnSync dsh ENOENT" }),
   });
   const second = collect();
@@ -410,7 +429,7 @@ test("run 在探测不到版本时响亮失败；dsh 不在 PATH 时交给真实
 
 test("run 在版本满足时照常拉起 dsh；注入 spawn 时不做版本探测", async () => {
   const spawn = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })] });
-  const adapter = createDshAdapter({ spawn, env: {}, versionProbe: () => ({ ok: true, version: "0.2.2-rc.5" }) });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS }, versionProbe: () => ({ ok: true, version: "0.2.2-rc.5" }) });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
   assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
@@ -419,7 +438,7 @@ test("run 在版本满足时照常拉起 dsh；注入 spawn 时不做版本探�
   // 注入 spawn 的调用方本来就不跑 dsh：不给 versionProbe 时不得探测（否则「没装 dsh」
   // 会把注入式最小回路变成新的失败面）。
   const injected = fakeSpawn({ lines: [JSON.stringify({ type: "session", sessionId: "s", cwd: "/tmp" })] });
-  const quiet = createDshAdapter({ spawn: injected, env: {} });
+  const quiet = createDshAdapter({ spawn: injected, env: { ...RUNTIME_FACTS } });
   const second = collect();
   await quiet.run({ prompt: "hi" }, second.emit);
   assert.deepEqual(kindsOf(second.events), ["session_snapshot", "settled"]);
@@ -437,7 +456,7 @@ test("成功路径上的 stderr 诊断不判失败（真实 dsh 会写 MCP 客�
     stderr: "缺少 YINGCE_MCP_BRIDGE_CMD：MCP server 需要 Go 侧执行桥\n",
     exitCode: 0,
   });
-  const adapter = createDshAdapter({ spawn, env: {}, diagnostics: { write: (chunk) => diagnostics.push(chunk) } });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS }, diagnostics: { write: (chunk) => diagnostics.push(chunk) } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
 
@@ -455,7 +474,7 @@ test("成功但未发 final 时，补发的 settled 带 stderr 诊断", async ()
     stderr: "mcp-client: retry 1\n",
     exitCode: 0,
   });
-  const adapter = createDshAdapter({ spawn, env: {}, diagnostics: { write: () => {} } });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS }, diagnostics: { write: () => {} } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
 
@@ -698,7 +717,7 @@ test("run 把模型声明的影策 MCP 调用登记给 Go，原生工具不登�
       JSON.stringify({ type: "final", sessionId: "s", reason: { kind: "completed" }, text: "完成" }),
     ],
   });
-  const adapter = createDshAdapter({ spawn, env: {}, declarationChannel: channel });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS }, declarationChannel: channel });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
 
@@ -717,7 +736,7 @@ test("未配置声明通道时不起第二个进程，也不声明（反例）",
       JSON.stringify({ type: "final", sessionId: "s", reason: { kind: "completed" }, text: "完成" }),
     ],
   });
-  const adapter = createDshAdapter({ spawn, env: {} });
+  const adapter = createDshAdapter({ spawn, env: { ...RUNTIME_FACTS } });
   const { events, emit } = collect();
   await adapter.run({ prompt: "hi" }, emit);
 
@@ -729,7 +748,7 @@ test("未配置声明通道时不起第二个进程，也不声明（反例）",
 
 test("声明通道按行协议写声明并等应答；桥进程先退出则拒绝", async () => {
   const bridge = fakeBridgeSpawn({ responses: [{ id: 1, ok: true }] });
-  const channel = createDeclarationChannel({ command: "mcp-stdio", args: ["--declare"], env: {}, spawn: bridge.spawn });
+  const channel = createDeclarationChannel({ command: "mcp-stdio", args: ["--declare"], env: { ...RUNTIME_FACTS }, spawn: bridge.spawn });
   const response = await channel.declare({ op: "declare", callId: "call-1", tool: "canvas_get_state", arguments: { a: 1 } });
   assert.deepEqual(response, { id: 1, ok: true });
   assert.deepEqual(JSON.parse(bridge.written[0]), {
@@ -745,6 +764,134 @@ test("声明通道按行协议写声明并等应答；桥进程先退出则拒�
 
   // 反例：桥进程没应答就退出，声明必须失败（不能静默当成已声明）。
   const dead = fakeBridgeSpawn({ exitOnStart: true });
-  const deadChannel = createDeclarationChannel({ command: "mcp-stdio", env: {}, spawn: dead.spawn });
+  const deadChannel = createDeclarationChannel({ command: "mcp-stdio", env: { ...RUNTIME_FACTS }, spawn: dead.spawn });
   await assert.rejects(() => deadChannel.declare({ op: "declare", callId: "c", tool: "t", arguments: {} }));
+});
+
+// ── 运行期事实注入（票 02-05：八项事实逐字进子进程，缺项响亮失败）────────────
+test("八个运行期事实逐字进入 DSH 子进程环境，且子进程环境不含意外变量", async () => {
+  const spawn = fakeSpawn({
+    lines: [
+      JSON.stringify({ type: "session", sessionId: "s1", cwd: "/tmp" }),
+      JSON.stringify({ type: "final", sessionId: "s1", reason: { kind: "completed" }, text: "完成" }),
+    ],
+  });
+  // 宿主环境里多一个无关变量（数据库连接）：它不得进 DSH 子进程。
+  const adapter = createDshAdapter({
+    spawn,
+    env: { ...RUNTIME_FACTS, PATH: "/usr/bin", HOME: "/tmp/run", DATABASE_URL: "postgres://secret" },
+  });
+  const { events, emit } = collect();
+  await adapter.run({ prompt: "hi" }, emit);
+
+  assert.deepEqual(kindsOf(events), ["session_snapshot", "settled"]);
+  assert.equal(spawn.calls.length, 1);
+  const childEnv = spawn.calls[0].options.env;
+  for (const name of RUNTIME_FACT_ENV) {
+    assert.equal(childEnv[name], RUNTIME_FACTS[name], `子进程环境 ${name} 与注入值不一致`);
+  }
+  // 基础白名单之外不得有别的变量（凭据形状的只有 YINGCE_API_KEY 这一项）。
+  const allowed = new Set([...RUNTIME_FACT_ENV, "PATH", "HOME", "TMPDIR", "NODE_ENV", "LANG", "DSH_HOME", "CANVAS_BACKEND_DATA_DIR", "CANVAS_AUTO_MIGRATE", "YINGCE_MCP_SERVER_PATH"]);
+  for (const name of Object.keys(childEnv)) {
+    assert.ok(allowed.has(name), `子进程环境出现意外变量 ${name}`);
+  }
+  assert.equal(childEnv.DATABASE_URL, undefined, "宿主环境的无关变量不得进子进程");
+});
+
+test("缺任一项运行期事实时响亮失败并点名缺哪一项，不拉起进程", async () => {
+  for (const name of RUNTIME_FACT_ENV) {
+    const spawn = fakeSpawn({ lines: [] });
+    const env = { ...RUNTIME_FACTS };
+    delete env[name];
+    const adapter = createDshAdapter({ spawn, env });
+    const { events, emit } = collect();
+    await adapter.run({ prompt: "hi" }, emit);
+
+    assert.deepEqual(kindsOf(events), ["runtime_error"], `缺 ${name} 必须是响亮失败`);
+    assert.match(events[0].message, /运行期事实缺失/);
+    assert.ok(events[0].message.includes(name), `错误信息必须点名缺哪一项: ${events[0].message}`);
+    assert.equal(spawn.calls.length, 0, `缺 ${name} 时不得拉起 dsh`);
+  }
+  // 空值同样算缺（YINGCE_MCP_BRIDGE_ARGS 除外：没有参数就是没有参数）。
+  const empty = createDshAdapter({ spawn: fakeSpawn({ lines: [] }), env: { ...RUNTIME_FACTS, YINGCE_API_KEY: "  " } });
+  const { events, emit } = collect();
+  await empty.run({ prompt: "hi" }, emit);
+  assert.deepEqual(kindsOf(events), ["runtime_error"]);
+  assert.match(events[0].message, /YINGCE_API_KEY/);
+});
+
+test("missingRuntimeFacts 与 dshChildEnv 的判定口径一致", () => {
+  assert.deepEqual(missingRuntimeFacts(RUNTIME_FACTS), []);
+  // 反例：缺一项就报一项，报的是变量名而不是别的。
+  const partial = { ...RUNTIME_FACTS };
+  delete partial.YINGCE_SYSTEM_MODEL_ID;
+  assert.deepEqual(missingRuntimeFacts(partial), ["YINGCE_SYSTEM_MODEL_ID"]);
+  // 子进程环境只带白名单里的变量。
+  assert.deepEqual(Object.keys(dshChildEnv({ ...RUNTIME_FACTS, PATH: "/usr/bin", HOME: "/tmp/run", SECRET_TOKEN: "x" })).sort(), [
+    "HOME",
+    "PATH",
+    "YINGCE_API_KEY",
+    "YINGCE_BACKEND_ORIGIN",
+    "YINGCE_MCP_BRIDGE_ARGS",
+    "YINGCE_MCP_BRIDGE_CMD",
+    "YINGCE_MCP_RUN_ID",
+    "YINGCE_MCP_USER_ID",
+    "YINGCE_SYSTEM_CHANNEL_ID",
+    "YINGCE_SYSTEM_MODEL_ID",
+  ]);
+});
+
+// ── DSH 执行体入口（票 02-05：真的另一种执行形态）──────────────────────────
+// runtime-dsh.mjs 是 adapter 优先的宿主入口：它与 runtime.mjs 的差别只有分发优先级。
+// 判据钉住两件事：点了名 adapter 时它先跑（桥一次都没被调用）；没点名时行为与今天
+// 逐字不变（仍然桥环）。
+test("DSH 执行体入口：点了名 adapter 先跑它，没点名仍走桥环", async () => {
+  const bridgeCalls = [];
+  const server = createServer((req, res) => {
+    bridgeCalls.push(req.url);
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  const registry = createRegistry();
+  const adapterCalls = [];
+  registerAdapter(registry, {
+    name: "fake",
+    contractVersion: 1,
+    capabilities: ["events", "run"],
+    project: (raw) => ({ event: "settled", payload: raw }),
+    run: (request, emit) => {
+      adapterCalls.push(request.prompt);
+      emit({ event: "settled", payload: { source: "adapter" } });
+      return [];
+    },
+  });
+
+  const events = [];
+  const host = createDshRuntime({
+    registry,
+    emit: (event, payload = {}) => events.push({ event, ...payload }),
+    exit: () => {},
+    maxSteps: 1,
+  });
+  const bridge = { bridgeURL: `http://127.0.0.1:${port}`, bridgeToken: "t".repeat(64) };
+
+  // 桥齐备但点了名 adapter：adapter 先跑——这正是与 runtime.mjs 的差别。
+  await host.handleLine(JSON.stringify({ adapter: "fake", prompt: "hi", model: { id: "m" }, ...bridge }));
+  assert.deepEqual(adapterCalls, ["hi"], "点了名 adapter 必须先跑");
+  assert.deepEqual(bridgeCalls, [], "adapter 优先时不得走桥环");
+  assert.deepEqual(events.map((event) => event.event), ["settled"]);
+
+  // 没点名 adapter：行为与今天逐字不变——仍然桥环，adapter 一次都不被调用。
+  events.length = 0;
+  await host.handleLine(JSON.stringify({ prompt: "hi", model: { id: "m" }, ...bridge }));
+  assert.deepEqual(adapterCalls, ["hi"], "没点名 adapter 时不得调用 adapter");
+  assert.ok(bridgeCalls.length > 0, "没点名 adapter 时必须仍然走桥环");
+
+  server.close();
 });

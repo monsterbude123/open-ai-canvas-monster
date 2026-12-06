@@ -43,6 +43,20 @@ type LLMConfig struct {
 	Model   string `json:"model"`
 }
 
+// DSHRuntimeFacts 是 DSH 执行形态需要的运行期事实：系统渠道 ID、模型 SKU、后端
+// origin、MCP 桥坐标与本次 run 的身份。全部是非敏感事实——密钥不在这里，
+// API Key 只经 Run 的进程环境白名单注入本次 run，不进请求 JSON（既不出现明文，
+// 也不出现哈希）。
+type DSHRuntimeFacts struct {
+	BackendOrigin   string `json:"backendOrigin"`
+	SystemChannelID string `json:"systemChannelId"`
+	SystemModelID   string `json:"systemModelId"`
+	MCPBridgeCmd    string `json:"mcpBridgeCmd"`
+	MCPBridgeArgs   string `json:"mcpBridgeArgs"`
+	UserID          string `json:"userId"`
+	RunID           string `json:"runId"`
+}
+
 type ProcessRequest struct {
 	BridgeURL   string `json:"bridgeURL"`
 	BridgeToken string `json:"bridgeToken"`
@@ -75,6 +89,16 @@ type ProcessRequest struct {
 	// LLM 是直连 OpenAI 兼容端点的配置：env 注入，nil 表示 runtime 按既有语义
 	// 执行（dsh / 骨架）。runtime.mjs 侧 llm 存在时走真实执行路径。
 	LLM *LLMConfig `json:"llm,omitempty"`
+	// DSH 是 DSH 执行形态的运行期事实（非敏感）。缺省 = 本轮不是 DSH 形态，
+	// 子进程环境与今天逐字不变。
+	DSH *DSHRuntimeFacts `json:"dsh,omitempty"`
+}
+
+// RunSecrets 是本次 run 的进程级密钥。密钥不进请求 JSON（请求体只放非敏感事实），
+// 只经 Run 的进程环境白名单注入子进程：不落盘、不写日志、不进 URL。
+type RunSecrets struct {
+	// APIKey 是系统渠道代理的鉴权密钥（DSH 形态的模型流量用它认证）。
+	APIKey string
 }
 
 // BridgeServer is the per-run callback endpoint. The Node runtime calls it for
@@ -90,15 +114,26 @@ type BridgeServer struct {
 type runtimeKind struct {
 	entry   string
 	resolve func() (string, error)
+	// adapter 是该 runtime 形态自带的默认 adapter（Node 侧 adapter 注册表的 key）。
+	// 留空 = 请求点名什么就跑什么（既有 dramagon 形态的行为，逐字不变）。
+	adapter string
 }
 
 // runtimeRegistry 是 D-16 的注册表：请求里的 runtime 标识在这里解析，
 // 不按名字写 if 分支。新增 runtime 只需登记一条，key 同时是 Node 侧
 // adapter 注册表的 key。旧 pi 执行进程（agent-runtime.mjs）已退役，
-// dramagon 是唯一的内嵌 runtime。
+// 内嵌 runtime 现在有两个：dramagon（桥环）与 dsh（DSH 执行体）。
+//
+// 第二个 key 是 DSH 执行体：它指向**另一个入口文件**（runtime-dsh.mjs，adapter
+// 优先分发），不是同一个入口换名字——判据脚本明文拒绝「同一 runtime 换 adapter」
+// 冒充切换。key 必须写字面量：判据脚本用正则从本块取 key，标识符形式取不到。
 var runtimeRegistry = map[string]runtimeKind{
 	"dramagon": {entry: "runtime.mjs", resolve: DramagonDir},
+	"dsh":      {entry: "runtime-dsh.mjs", resolve: DramagonDshDir, adapter: "dsh"},
 }
+
+// DSHRuntimeKey 是 DSH 执行体在注册表里的 key（前端与 app 层据此识别第二执行体）。
+const DSHRuntimeKey = "dsh"
 
 // defaultRuntime 是请求未指定 runtime 时使用的实现。
 const defaultRuntime = "dramagon"
@@ -117,6 +152,12 @@ func resolveRuntime(name string) (runtimeKind, error) {
 }
 
 func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
+	return RunWithSecrets(ctx, request, bridge, RunSecrets{})
+}
+
+// RunWithSecrets 拉起 runtime 进程，并把本次 run 的密钥注入子进程环境。
+// 密钥只走进程环境：请求 JSON 里既没有明文也没有哈希。
+func RunWithSecrets(ctx context.Context, request ProcessRequest, bridge Bridge, secrets RunSecrets) error {
 	// 先解析 runtime：未知标识不必占用进程名额。
 	kind, err := resolveRuntime(request.Runtime)
 	if err != nil {
@@ -133,6 +174,11 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	runtimeDir, err := kind.resolve()
 	if err != nil {
 		return err
+	}
+	// 注册表的 key 同时是 Node 侧 adapter 注册表的 key：这个 runtime 形态自带一个
+	// 默认 adapter（DSH 形态默认拉起 DSH CLI）。请求显式点名 adapter 时以请求为准。
+	if request.Adapter == "" && kind.adapter != "" {
+		request.Adapter = kind.adapter
 	}
 	server, err := StartBridge("127.0.0.1:0", "127.0.0.1", bridge)
 	if err != nil {
@@ -157,13 +203,7 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 	cmd.Dir = runtimeDir
 	cmd.WaitDelay = 5 * time.Second
 	// 环境变量白名单。父进程创建并回收本轮目录，不使用服务端数据目录。
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"NODE_ENV=production",
-		"YINGCE_AGENT_RUN_DIR=" + directory.path,
-		"HOME=" + directory.path,
-		"TMPDIR=" + directory.path,
-	}
+	cmd.Env = runtimeEnv(request, secrets, directory.path, runtimeDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open Agent runtime input: %w", err)
@@ -195,6 +235,63 @@ func Run(ctx context.Context, request ProcessRequest, bridge Bridge) error {
 		return fmt.Errorf("write Agent runtime input: %w", inputErr)
 	}
 	return nil
+}
+
+// runtimeEnv 组装子进程环境。白名单是硬边界：宿主环境整体不进子进程，数据库连接
+// 与其它密钥都拿不到。DSH 形态额外注入本次 run 的运行期事实——系统渠道 ID、模型
+// SKU、后端 origin、MCP 桥坐标、用户与运行 ID；API Key 也只在这里出现（进程环境，
+// 不进请求 JSON、不落盘、不写日志、不进 URL）。
+//
+// 非 DSH 形态的环境与今天逐字不变。
+func runtimeEnv(request ProcessRequest, secrets RunSecrets, runDir string, runtimeDir string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"NODE_ENV=production",
+		"YINGCE_AGENT_RUN_DIR=" + runDir,
+		"HOME=" + runDir,
+		"TMPDIR=" + runDir,
+	}
+	facts := request.DSH
+	if facts == nil {
+		return env
+	}
+	// 密钥优先取宿主显式传入的；独立 agent 容器形态下宿主进程是 agent 服务，
+	// 那里由容器环境提供同一把密钥（请求 JSON 里两种形态都不带密钥）。
+	apiKey := strings.TrimSpace(secrets.APIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("YINGCE_API_KEY"))
+	}
+	return append(env,
+		"YINGCE_BACKEND_ORIGIN="+facts.BackendOrigin,
+		"YINGCE_SYSTEM_CHANNEL_ID="+facts.SystemChannelID,
+		"YINGCE_SYSTEM_MODEL_ID="+facts.SystemModelID,
+		"YINGCE_API_KEY="+apiKey,
+		"YINGCE_MCP_BRIDGE_CMD="+facts.MCPBridgeCmd,
+		"YINGCE_MCP_BRIDGE_ARGS="+facts.MCPBridgeArgs,
+		"YINGCE_MCP_USER_ID="+facts.UserID,
+		"YINGCE_MCP_RUN_ID="+facts.RunID,
+		// 声明通道：模型自己声明的待执行调用由观察到它的那一侧登记（MCP 客户端不能自报）。
+		"YINGCE_MCP_DECLARE_CMD="+facts.MCPBridgeCmd,
+		"YINGCE_MCP_DECLARE_ARGS=[\"--declare\"]",
+		// MCP server 的绝对路径：profile 的缺省值是仓库相对路径，容器里解析不到。
+		"YINGCE_MCP_SERVER_PATH="+filepath.Join(runtimeDir, "mcp-server.mjs"),
+		// DSH CLI 的配置目录（非敏感路径）：影策 profile 就在 $DSH_HOME/profiles/<name> 下，
+		// 不传它的话 DSH 会退回 HOME（= 本轮临时目录），找不到影策的 profile。
+		dshHomeEnv(),
+		// MCP 执行桥是 Go 进程：它必须打开与后端同一个数据目录，否则工具闸会落到空库上。
+		// 变量名沿用后端自己的约定（cmd/mcp-stdio 读的就是这两个）。
+		"CANVAS_BACKEND_DATA_DIR="+os.Getenv("CANVAS_BACKEND_DATA_DIR"),
+		"CANVAS_AUTO_MIGRATE="+os.Getenv("CANVAS_AUTO_MIGRATE"),
+	)
+}
+
+// dshHomeEnv 透传 DSH CLI 的 home 目录；宿主没配就为空（DSH 按自己的缺省找）。
+func dshHomeEnv() string {
+	home := strings.TrimSpace(os.Getenv("DSH_HOME"))
+	if home == "" {
+		return "DSH_HOME="
+	}
+	return "DSH_HOME=" + home
 }
 
 func waitForOutput(ctx context.Context, cmd *exec.Cmd, stdout io.Reader) error {
@@ -353,6 +450,16 @@ func DramagonDir() (string, error) {
 		return dir, nil
 	}
 	return "", errors.New("dramagon runtime files are missing; set CANVAS_DRAMAGON_RUNTIME_DIR")
+}
+
+// DramagonDshDir 定位 DSH 执行体入口所在目录：与 DramagonDir 同一目录，但以
+// runtime-dsh.mjs 为准——注册上去的入口必须真实存在，否则 runtime key 解析成功
+// 却拉起失败。
+func DramagonDshDir() (string, error) {
+	if dir, ok := probeRuntimeDir("CANVAS_DRAMAGON_RUNTIME_DIR", "/app/backend/internal/agent/dramagon", "../dramagon", "runtime-dsh.mjs"); ok {
+		return dir, nil
+	}
+	return "", errors.New("dsh runtime files are missing; set CANVAS_DRAMAGON_RUNTIME_DIR")
 }
 
 const (
