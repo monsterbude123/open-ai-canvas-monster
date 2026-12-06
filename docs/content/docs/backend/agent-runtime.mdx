@@ -154,6 +154,17 @@ MCP 只是传输层，不重新实现工具语义。
 
 API Key 只存哈希，明文仅在签发时返回一次；校验用常量时间比较；密钥不进日志、不进 URL、不转发给上游。
 
+### 画布上的实际效果
+
+Agent 在画布里先经工具读取画布，再给出基于画布的回答；事件回灌到面板渲染成助手气泡
+（截图是 devcontainer + 本地渠道的真实运行结果）：
+
+![画布 Agent 读取画布后给出的回答](/images/agent-canvas-answer.png)
+
+图片生成同样走受管渠道（图中模型 `krea2-normal-v1`，按输入张数与实际输出像素计费）：
+
+![图片生成走受管渠道并回写画布](/images/image-generation-krea2.png)
+
 ## 相关文档
 
 - [系统架构](/docs/overview/architecture)：模块边界与可插拔面
