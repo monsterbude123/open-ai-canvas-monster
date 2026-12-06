@@ -6,7 +6,7 @@ import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-rou
 import { WorkspacePage, PageHeader } from "@/components/layout/workspace-page";
 import { openTeamInvitations } from "@/components/layout/team-invitation-center";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { teamKeys } from "@/lib/team-query-keys";
+import { teamKeys } from "@/lib/space-contract";
 import { createTeam, createTeamGroup, getTeam, listTeams } from "@/services/api/teams";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";

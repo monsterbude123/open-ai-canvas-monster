@@ -18,9 +18,21 @@ import { useSpaceCreditOverview } from "@/hooks/use-space-credit-overview";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
 import { deployModuleEnabled } from "@/lib/deploy-modules";
 import { workspacePageTitleKey } from "@/lib/workspace-page-title";
-import { teamCredits, teamIdFromPath } from "@/lib/team-query-keys";
-import { openTeamInvitations } from "./team-invitation-center";
-import { openSpaceDirectory } from "./team-space-directory";
+import { teamCredits } from "@/lib/space-contract";
+import { loadTeamInvitationCenter, loadTeamSpaceDirectory } from "@/lib/space-domain";
+import { teamIdFromPath } from "@/lib/workspace-routes";
+
+/** 团队邀请入口：团队域没装载时抛可读错误（入口此时也不会出现）。 */
+async function openTeamInvitations() {
+    const domain = await loadTeamInvitationCenter();
+    domain.openTeamInvitations();
+}
+
+/** 空间目录入口：团队域没装载时抛可读错误（入口此时也不会出现）。 */
+async function openSpaceDirectory() {
+    const domain = await loadTeamSpaceDirectory();
+    domain.openSpaceDirectory();
+}
 
 export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolean; onToggleSidebar: () => void }) {
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
@@ -69,7 +81,14 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                 {creditsEnabled && (
                     <div className="app-workspace-topbar-wallet">
                         {teamsAvailable && user ? (
-                            <button type="button" className="app-workspace-topbar-credit-pill space-credit-pill" aria-haspopup="dialog" aria-label={spaceLabel} title={spaceLabel} onClick={openSpaceDirectory}>
+                            <button
+                                type="button"
+                                className="app-workspace-topbar-credit-pill space-credit-pill"
+                                aria-haspopup="dialog"
+                                aria-label={spaceLabel}
+                                title={spaceLabel}
+                                onClick={() => void openSpaceDirectory().catch((error) => console.warn("空间目录入口不可用", error))}
+                            >
                                 <BalanceMark aria-hidden />
                                 <span>{spaceTitle}</span>
                                 <strong>{spaceBalance}</strong>
@@ -97,7 +116,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                     <LanguageMenu />
                     {user ? <TopbarFeedbackButton /> : null}
                     {user && teamsAvailable ? (
-                        <button type="button" className="app-workspace-topbar-icon-button" aria-label="团队邀请" title="团队邀请" onClick={openTeamInvitations}>
+                        <button type="button" className="app-workspace-topbar-icon-button" aria-label="团队邀请" title="团队邀请" onClick={() => void openTeamInvitations().catch((error) => console.warn("团队邀请入口不可用", error))}>
                             <UserPlus />
                         </button>
                     ) : null}

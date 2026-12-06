@@ -37,6 +37,14 @@ const DOMAINS: DomainRule[] = [
         // i18n 区域文案目录属核心 i18n 设施（裁决见 .planning/02-CONTEXT.md D-29）。
         exclusions: ["i18n/messages/areas/drama/"],
     },
+    {
+        key: "teams",
+        gate: "__M_TEAMS__",
+        dirs: [],
+        // 团队域的判定跟判据仪器同口径：文件名或目录名以 team 开头即属域内。
+        namePrefixes: ["team"],
+        exclusions: [],
+    },
 ];
 
 /** 本票点名的核心文件：逐个断言，缺一个文件都要红。 */
@@ -54,6 +62,19 @@ const OWNED_FILES = [
     "pages/canvas/use-canvas-previs.ts",
     "router.tsx",
     "themes/longying-ink/index.ts",
+    // 02-10：团队组的核心侧文件。团队域原先寄居的 team-query-keys.ts 已整体迁到核心，
+    // 迁出的落点（space-contract / space-domain）与三个跨组共享文件一并点名。
+    "components/layout/workspace-sidebar-nav.tsx",
+    "components/layout/workspace-top-bar.tsx",
+    "hooks/use-space-credit-overview.ts",
+    "hooks/use-wallet-balance.ts",
+    "layouts/user-layout.tsx",
+    "lib/space-domain.ts",
+    "lib/space-contract.ts",
+    "lib/workspace-routes.ts",
+    "pages/assets/index.tsx",
+    "pages/create/index.tsx",
+    "pages/settings/profile-pane.tsx",
 ];
 
 function listSourceFiles(dir: string, depth = 0, out: string[] = []): string[] {

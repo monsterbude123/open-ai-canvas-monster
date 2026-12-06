@@ -10,12 +10,17 @@ import { getWorkspaceAntThemeConfig } from "@/lib/app-theme";
 import { workspaceAgentPage } from "@/lib/agent-page-context";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { TeamInvitationCenter } from "@/components/layout/team-invitation-center";
-import { TeamSpaceDirectoryHost } from "@/components/layout/team-space-directory";
 import { AgentPageActivity } from "@/components/layout/agent-page-activity";
 import { getFeatureAvailability } from "@/services/api/auth";
+import { deployModuleEnabled } from "@/lib/deploy-modules";
+import { loadTeamInvitationCenter, loadTeamSpaceDirectory } from "@/lib/space-domain";
 import "@/styles/workspace-product.css";
 import "@/styles/workspace-menus.css";
+
+// 团队域的宿主组件按档位装载：核心侧的入口在 @/lib/space-domain（那里才有档位常量，
+// 动态 import 必须待在带档位常量的文件里，摇树才删得掉）。团队域没装载时入口随域一起消失。
+const TeamSpaceDirectoryHost = lazy(() => loadTeamSpaceDirectory().then((module) => ({ default: module.TeamSpaceDirectoryHost })));
+const TeamInvitationCenter = lazy(() => loadTeamInvitationCenter().then((module) => ({ default: module.TeamInvitationCenter })));
 
 const workspaceTheme = getWorkspaceAntThemeConfig();
 // 平台唯一的 Agent 面板按需加载，不拖慢首屏；画布编辑器只发布画布上下文，不再自己渲染面板。
@@ -121,11 +126,11 @@ export default function UserLayout({ children }: { children: ReactNode }) {
             )}
             {globalAgent}
             {userId ? <AgentPageActivity /> : null}
-            {!adminWorkspace && userId && teamsEnabled ? (
-                <>
+            {!adminWorkspace && userId && teamsEnabled && deployModuleEnabled("teams") ? (
+                <Suspense fallback={null}>
                     <TeamSpaceDirectoryHost key={`directory:${userId}`} userId={userId} />
                     <TeamInvitationCenter key={userId} />
-                </>
+                </Suspense>
             ) : null}
         </ConfigProvider>
     );

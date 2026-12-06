@@ -1,7 +1,7 @@
 import { Popover } from "antd";
 import { ChevronRight, ChevronsUpDown, CircleUserRound, History as HistoryIcon, Image as ImageIcon, PanelLeftClose, PanelLeftOpen, ShoppingBag, Users, Video, Wallet, FileText } from "lucide-react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -27,11 +27,15 @@ import { WorkspaceAccountCard } from "./workspace-account-card";
 import { WorkspaceSidebarCheckin } from "./workspace-sidebar-checkin";
 import { WorkspaceSidebarStorageMeter } from "./workspace-sidebar-storage-meter";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
-import { trackSiteTrafficAction } from "@/services/site-traffic";
+import { trackSiteTrafficAction } from "@/lib/workspace-traffic";
+import { loadTeamSpaceSwitcher } from "@/lib/space-domain";
 import { WorkspaceSidebarHistory } from "./workspace-sidebar-history";
-import { TeamSpaceSwitcher } from "./team-space-switcher";
-import { teamIdFromPath } from "@/lib/team-query-keys";
+import { teamIdFromPath } from "@/lib/workspace-routes";
 import "./workspace-sidebar-history.css";
+
+// 团队空间切换器属团队域：核心侧的入口在 @/lib/space-domain（那里才有档位常量，
+// 动态 import 必须待在带档位常量的文件里，摇树才删得掉）。
+const TeamSpaceSwitcherComponent = lazy(() => loadTeamSpaceSwitcher().then((module) => ({ default: module.TeamSpaceSwitcher })));
 
 // 侧栏条目的显隐是三个闸串联：编译期档位 AND 运行期功能开关 AND 执行 Agent 配置（D-27）。
 // 三个闸各取自既有标记（档位常量、feature_availability、Agent 配置表），不另设第二套开关来源；
@@ -183,16 +187,23 @@ function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { co
             fallback={<span className="app-workspace-brand-glyph" aria-hidden />}
         />
     );
+    const brandLink = (
+        <Link to="/" onClick={onNavigate} className="app-workspace-sidebar-brand-button group" aria-label={t("shell.brandHome", { brand: appearance.brandName })}>
+            {mark}
+            {!collapsed ? <span className="app-workspace-sidebar-brand-wordmark truncate">{appearance.brandName}</span> : null}
+        </Link>
+    );
     return (
         <div className={cn("app-workspace-sidebar-brand-row relative shrink-0", collapsed && "is-collapsed")}>
             {user && teamsAvailable ? (
-                <TeamSpaceSwitcher collapsed={collapsed} onNavigate={onNavigate} />
+                // 切换器属团队域，按档位动态装载：品牌入口先顶上，切换器到位后再换过来。
+                <Suspense fallback={brandLink}>
+                    <TeamSpaceSwitcherComponent collapsed={collapsed} onNavigate={onNavigate} />
+                </Suspense>
             ) : (
-                <Link to="/" onClick={onNavigate} className="app-workspace-sidebar-brand-button group" aria-label={t("shell.brandHome", { brand: appearance.brandName })}>
-                    {mark}
-                    {!collapsed ? <span className="app-workspace-brand-wordmark truncate">{appearance.brandName}</span> : null}
-                </Link>
+                brandLink
             )}
+
             <button
                 type="button"
                 className="product-icon-button app-workspace-brand-toggle"

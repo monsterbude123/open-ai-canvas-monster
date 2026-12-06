@@ -14,8 +14,7 @@ import { CanvasRefreshShell } from "@/pages/canvas/canvas-refresh-shell";
 import { AuthScene } from "@/pages/auth/auth-scene";
 import RouteErrorPage from "@/pages/route-error";
 import { isGuestWorkspacePath } from "@/lib/guest-workspace";
-import { teamIdFromPath } from "@/lib/team-query-keys";
-import { workspacePagePath, workspaceTeamId } from "@/lib/workspace-routes";
+import { workspacePagePath, workspaceTeamId, teamIdFromPath } from "@/lib/workspace-routes";
 
 // 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
 // 必须是构建期常量：被关域的路由工厂不可达，摇树才能连同其中的 import() 一起删掉。
