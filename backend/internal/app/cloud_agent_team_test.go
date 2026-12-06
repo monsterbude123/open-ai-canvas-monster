@@ -158,14 +158,14 @@ func TestCloudAgentTeamConfigValidation(t *testing.T) {
 	}
 
 	invalid := map[string][]CloudAgentTeamMember{
-		"缺 manager":     {{ID: "w", Role: "worker", Adapter: "codex", Model: "m"}},
-		"缺 worker":      {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m"}},
-		"重复 ID":         {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m"}, {ID: "m", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"非法角色":         {{ID: "m", Role: "boss", Adapter: "dsh", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"空 adapter":     {{ID: "m", Role: "manager", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"空模型":           {{ID: "m", Role: "manager", Adapter: "dsh"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"工作空间逃逸":       {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m", Workspace: "../escape"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"成员数超过安全上限":    manyTeamMembers(cloudAgentTeamMaxMembers + 1),
+		"缺 manager": {{ID: "w", Role: "worker", Adapter: "codex", Model: "m"}},
+		"缺 worker":  {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m"}},
+		"重复 ID":     {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m"}, {ID: "m", Role: "worker", Adapter: "codex", Model: "m2"}},
+		"非法角色":      {{ID: "m", Role: "boss", Adapter: "dsh", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
+		"空 adapter": {{ID: "m", Role: "manager", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
+		"空模型":       {{ID: "m", Role: "manager", Adapter: "dsh"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
+		"工作空间逃逸":    {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m", Workspace: "../escape"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
+		"成员数超过安全上限": manyTeamMembers(cloudAgentTeamMaxMembers + 1),
 	}
 	for name, team := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -209,8 +209,8 @@ func TestCloudAgentTeamInvalidConfigRejectedBeforeCreatingRun(t *testing.T) {
 	}
 }
 
-// 4. Truth 1：带团队配置的 run 起两个成员（不同模型与工作空间）并经 mailbox 收敛，
-//    消息无重复投递、等待无泄漏，run 终态由宿主写入。
+//  4. Truth 1：带团队配置的 run 起两个成员（不同模型与工作空间）并经 mailbox 收敛，
+//     消息无重复投递、等待无泄漏，run 终态由宿主写入。
 func TestCloudAgentTeamRunCollaboratesViaMailbox(t *testing.T) {
 	s, _ := wiringTestService(t)
 	calls := withFakeTeamMemberRunner(t, map[string]string{"manager": "派给 worker 的活", "worker": "干完了"}, nil)

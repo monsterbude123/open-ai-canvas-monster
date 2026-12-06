@@ -96,8 +96,8 @@ func findDeliveries(deliveries []Delivery, memberID, kind string) []Delivery {
 	return out
 }
 
-// 1. Truth 1 的核心：manager + worker（不同 adapter / 不同模型）经 mailbox 完成派发与回报，
-//    任务板收敛且没有 waiter 泄漏。
+//  1. Truth 1 的核心：manager + worker（不同 adapter / 不同模型）经 mailbox 完成派发与回报，
+//     任务板收敛且没有 waiter 泄漏。
 //
 // 反例注释：如果成员执行不经过 mailbox（例如宿主直接驱动 worker），worker 侧不会收到
 // task.assigned，findDeliveries 会返回空；如果等待没有超时或 waiter 不退出，
@@ -239,8 +239,8 @@ func TestTeamRunPeerObservesWithoutExecuting(t *testing.T) {
 	}
 }
 
-// 4. 参数校验：缺团队 / 缺执行器 / 空任务 ID / 非正超时 / 非正上限 / 缺角色都必须报错，
-//    不能退化成无限等待或半截协作。
+//  4. 参数校验：缺团队 / 缺执行器 / 空任务 ID / 非正超时 / 非正上限 / 缺角色都必须报错，
+//     不能退化成无限等待或半截协作。
 func TestTeamRunRejectsInvalidOptions(t *testing.T) {
 	_, team := newTeamRunFixture(t, teamRunMembers()...)
 	executor := newFakeExecutor()
