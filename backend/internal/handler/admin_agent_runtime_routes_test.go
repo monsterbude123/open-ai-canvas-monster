@@ -17,6 +17,8 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 	"yingce/backend/internal/service"
+
+	_ "modernc.org/sqlite"
 )
 
 // TestAgentRuntimeHTTPAdminOnlyAndConfigRoundTrip 断言管理端 Agent 运行时接口：
@@ -24,7 +26,7 @@ import (
 // 合法配置落库并在清单里回显。
 func TestAgentRuntimeHTTPAdminOnlyAndConfigRoundTrip(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.New(sqlite.Config{DriverName: "sqlite", DSN: "file:agent-runtime-routes?mode=memory&cache=shared"}), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

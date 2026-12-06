@@ -8,12 +8,13 @@ import (
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	_ "modernc.org/sqlite"
 )
 
 // TestAgentRuntimeConfigUpsertListAndGet 断言执行 Agent 配置的写入、覆盖写、读取与列表：
 // 没有配置行时必须报「未配置」（ErrRecordNotFound），不由读取侧造默认配置。
 func TestAgentRuntimeConfigUpsertListAndGet(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:agent-runtime-configs?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.New(sqlite.Config{DriverName: "sqlite", DSN: "file:agent-runtime-configs?mode=memory&cache=shared"}), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
