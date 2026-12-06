@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"yingce/backend/internal/agent/dramagon/console"
 	"yingce/backend/internal/assets"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
@@ -81,16 +82,20 @@ type CloudAgentPageContext struct {
 }
 
 const cloudAgentMaxStepsLimit = 9999
+
+// cloudAgentMaxCreditsLimit 是单轮积分上限的合法上界（准入预算策略，见 validateCloudAgentRequest
+// 与操作台装配面的 BudgetPolicy）。
+const cloudAgentMaxCreditsLimit = 1_000_000
+
 const cloudAgentMaxConfirmationRounds = 2
 
 // cloudAgentAskUserMaxFields 让长流程开工前的问卷一次问完，不必拆成多轮确认。
 const cloudAgentAskUserMaxFields = 16
 
+// cloudAgentStepLimit 把请求里的步数上限归一化成生效判定值。算术在 console/budget.go
+// 承载（与准入归一化、运行期判超同一份），本函数只是调用点。
 func cloudAgentStepLimit(req CloudAgentRequest) int {
-	if req.Budget.MaxSteps > 0 {
-		return min(req.Budget.MaxSteps, cloudAgentMaxStepsLimit)
-	}
-	return 0
+	return console.RequestBudget{MaxSteps: req.Budget.MaxSteps}.NormalizedStepLimit(cloudAgentMaxStepsLimit)
 }
 
 type cloudAgentState struct {
@@ -110,6 +115,9 @@ type cloudAgentState struct {
 	Profile                        cloudAgentProfileSnapshot `json:"profile"`
 	Policy                         cloudAgentPolicySnapshot  `json:"policy"`
 	CatalogRevision                int64                     `json:"catalogRevision,omitempty"`
+	// Admission 是准入时经操作台装配面定格的判定（预算归一化 + 执行路由，G-01-13 收口）。
+	// 零值 = 本接线之前的既有 run；读取侧按缺省链路处理，不回填判定。
+	Admission cloudAgentRunAdmissionRecord `json:"admission,omitempty"`
 }
 
 type CloudAgentRun struct {
@@ -244,7 +252,9 @@ func validateCloudAgentRequest(req *CloudAgentRequest) error {
 	} else if req.Model != "" && req.Model != req.ChannelModelKey {
 		return BadAuthRequest("渠道模型标识与 model 不一致")
 	}
-	if req.Budget.MaxGenerationTasks < 0 || req.Budget.MaxVideoSeconds < 0 || req.Budget.MaxSteps < 0 {
+	// 负数预算的判定算术由 console/budget.go 承载（与准入归一化同一份），报错文案与
+	// 迁移前逐字一致。
+	if err := (console.RequestBudget{MaxGenerationTasks: req.Budget.MaxGenerationTasks, MaxVideoSeconds: req.Budget.MaxVideoSeconds, MaxSteps: req.Budget.MaxSteps}).ValidateNonNegative(); err != nil {
 		return BadAuthRequest("生成任务、视频秒数和模型调用步数预算不能为负数")
 	}
 	if len(req.PinnedSkillIDs) > cloudAgentSkillPinnedMax {
@@ -273,7 +283,8 @@ func validateCloudAgentRequest(req *CloudAgentRequest) error {
 	if req.CanvasID == "" && (len(req.ContextScope) > 0 || len(req.FocusNodeIDs) > 0 || req.FocusNodeOmittedCount > 0) {
 		return BadAuthRequest("未绑定画布的对话不能读取画布上下文或焦点节点")
 	}
-	if math.IsNaN(req.Budget.MaxCredits) || math.IsInf(req.Budget.MaxCredits, 0) || req.Budget.MaxCredits <= 0 || req.Budget.MaxCredits > 1000000 {
+	// 积分上限的区间算术同样由 console/budget.go 承载；上限值是本服务的计费策略常量。
+	if err := (console.RequestBudget{MaxCredits: req.Budget.MaxCredits}).ValidateCredits(cloudAgentMaxCreditsLimit); err != nil {
 		return BadAuthRequest("本轮积分上限必须大于 0 且不超过 1000000")
 	}
 	return nil
@@ -407,22 +418,6 @@ func (s *Service) CloudAgentRunIfChanged(userID, id string, revision int64, opti
 	return s.CloudAgentRun(userID, id, options...)
 }
 
-// cloudAgentRuntimeForRun 解析 run 创建请求里的任务级执行配置，返回本轮 runtime 标识。
-// 请求缺省（RunConfig 为 nil）时返回空串：runtime 留空，由 internal/agent/runtime 的注册表
-// 走默认实现，请求体与今天逐字节一致（指针 + omitempty 保证缺省键不出现）。配置非法（未知
-// runtime / workspace 越界）一律返回 400，调用方必须在建 run 之前拒绝，绝不静默回退到默认
-// runtime。本轮只接线 runtime：Model / Agent / Workspace 的下游消费留后续票。
-func (s *Service) cloudAgentRuntimeForRun(req CloudAgentRequest) (string, error) {
-	if req.RunConfig == nil {
-		return "", nil
-	}
-	config, err := s.ResolveRunConfig(*req.RunConfig)
-	if err != nil {
-		return "", BadAuthRequest("任务执行配置无效：" + err.Error())
-	}
-	return config.Runtime, nil
-}
-
 // CreateCloudAgentRun validates every capability before admission. The task PK
 // is deterministic per user/key. Competing requests may race, but task creation
 // and credit reservation share a transaction: only one can commit.
@@ -433,10 +428,13 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	if err := validateCloudAgentRequest(&req); err != nil {
 		return nil, err
 	}
-	// 任务级执行配置必须在建 run 之前通过注册表校验：未知 runtime / workspace 越界直接
-	// 拒绝，不创建 run。解析结果不写回 req（幂等指纹保持不变），执行时由组装运行时请求
-	// 的那一侧按同一注册表再解析一次（D-16：不按 runtime 名字分支）。
-	if _, err := s.cloudAgentRuntimeForRun(req); err != nil {
+	// run 准入：任务级执行配置在建 run 之前经注册表校验（未知 runtime / workspace 越界
+	// 直接拒绝，不创建 run）、预算归一化与执行路由判定经操作台装配面承载（G-01-13 收口，
+	// 见 cloud_agent_run_admission.go）。判定不写回 req（幂等指纹保持不变），Admission
+	// 记录随 run 状态落库；执行时由组装运行时请求的那一侧按同一注册表再解析一次
+	// （D-16：不按 runtime 名字分支）。
+	admission, err := s.admitCloudAgentRun(req)
+	if err != nil {
 		return nil, err
 	}
 	req.ActionContract = cloudAgentActionContractFor(req.Prompt, req.PageContext)
@@ -631,7 +629,7 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	if err != nil {
 		return nil, err
 	}
-	state := cloudAgentState{Version: 1, Request: req, ParentID: parentID, Fingerprint: fingerprint, CreativeAnchor: creativeAnchor, Plan: inheritedPlan, ConfirmationRounds: inheritedConfirmationRounds, ConfirmationFingerprints: inheritedConfirmationFingerprints, Skills: skillPool.Pinned, SkillVersions: skillPool.Versions, SkillHints: skillPool.Hints, Memory: memory, Profile: profile, Policy: policy, CatalogRevision: catalogRevision}
+	state := cloudAgentState{Version: 1, Request: req, ParentID: parentID, Fingerprint: fingerprint, CreativeAnchor: creativeAnchor, Plan: inheritedPlan, ConfirmationRounds: inheritedConfirmationRounds, ConfirmationFingerprints: inheritedConfirmationFingerprints, Skills: skillPool.Pinned, SkillVersions: skillPool.Versions, SkillHints: skillPool.Hints, Memory: memory, Profile: profile, Policy: policy, CatalogRevision: catalogRevision, Admission: admission}
 	canonical := cloudAgentCanonicalFor(system, history, req.Prompt, req, len(profile.Layers) > 0)
 	if req.PageContext != nil {
 		catalog := map[string]any{"role": "user", "content": cloudAgentPageScopeNotice(nil, req.PageContext), cloudAgentContextSourceKey: "page_context"}

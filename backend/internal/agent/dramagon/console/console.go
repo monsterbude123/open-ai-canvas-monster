@@ -12,6 +12,13 @@
 // 复用原则（D-14）：本包不搬包根既有文件，只做装配，另加本票新增的两项（预算、路由）。
 // 本包不得 import internal/app / internal/service（架构门禁），也不 import policy——
 // 策略层与操作台各自独立，两边的类型由宿主在装配点对上。
+//
+// 生产消费现状（G-01-13 收口）：run 准入（app 的 admitCloudAgentRun）经本装配面取预算
+// 判定（AdmitBudget）与路由判定（RouteRun），判定算术分别由 budget.go / routing.go 承载。
+// 进程治理入口（Process / dramagon.Supervisor）刻意不接生产 spawn 路径：run 执行走 pi
+// bridge 的既有 StartBridge 契约（app/cloud_agent_pi_bridge.go），把 Supervisor 换上去是
+// 执行体结构变更不是接线——显式 deferred 到 phase 2（REQ-17「console 生产消费」，由
+// .planning/02-08-PLAN.md 的 S6-a 承接），不在 G-01-13 收口票里硬造。
 package console
 
 import (
@@ -42,12 +49,15 @@ type Options struct {
 	// AdapterLookup 可选：宿主提供的 adapter 注册表查询。nil 表示本层不判定 adapter
 	// 是否存在，交给 runtime 侧的 adapter 注册表解析（不按名字分支）。
 	AdapterLookup func(name string) bool
+	// BudgetPolicy 是宿主的准入预算策略（钳位常量由宿主持有，本层只承载算术）。
+	BudgetPolicy BudgetPolicy
 }
 
 // Console 是操作台的装配面：六个职责各有一个可调用入口。
 type Console struct {
 	roots  []string
 	limits Limits
+	policy BudgetPolicy
 	router *Router
 }
 
@@ -59,7 +69,7 @@ func New(options Options) *Console {
 			roots = append(roots, trimmed)
 		}
 	}
-	return &Console{roots: roots, limits: options.Budget, router: NewRouter(roots, options.AdapterLookup)}
+	return &Console{roots: roots, limits: options.Budget, policy: options.BudgetPolicy, router: NewRouter(roots, options.AdapterLookup)}
 }
 
 // Roots 返回工作空间白名单根（副本）。
@@ -106,6 +116,26 @@ func (c *Console) Team(mailbox *dramagon.Mailbox, members ...dramagon.Member) (*
 
 // Route 是路由入口：经注册表解析 runtime 与 adapter（见 routing.go）。
 func (c *Console) Route(config dramagon.RunConfig) (Route, error) { return c.router.Resolve(config) }
+
+// RouteRun 是路由入口的准入判定：注册表解析 + 执行形态判定 + 矛盾拒绝（见 routing.go）。
+// run 准入必须走本入口，不得在宿主侧另写一套形态判定。
+func (c *Console) RouteRun(config dramagon.RunConfig, input RunRouteInput) (Route, error) {
+	return c.router.RouteRun(config, input)
+}
+
+// AdmitBudget 是预算入口的准入判定：校验并归一化一次 run 准入的请求预算，算术由
+// budget.go 承载（负数预算与非合法积分上限拒绝，步数上限夹到宿主策略钳位）。
+// run 准入必须走本入口拿归一化结果，不得在宿主侧另留一份钳位算术。
+func (c *Console) AdmitBudget(budget RequestBudget) (RequestBudget, error) {
+	if err := budget.ValidateNonNegative(); err != nil {
+		return RequestBudget{}, err
+	}
+	if err := budget.ValidateCredits(c.policy.CreditCeiling); err != nil {
+		return RequestBudget{}, err
+	}
+	budget.MaxSteps = budget.NormalizedStepLimit(c.policy.StepCeiling)
+	return budget, nil
+}
 
 // NewBudget 是预算入口：按操作台默认上限开一个 run 的预算账本（见 budget.go）。
 func (c *Console) NewBudget() (*Budget, error) { return NewBudget(c.limits) }

@@ -3,6 +3,7 @@ package console
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 )
 
@@ -132,4 +133,65 @@ func (b *Budget) exceededLocked() (Dimension, string, bool) {
 		return DimensionToolCalls, fmt.Sprintf("工具调用 %d 次超过上限 %d", b.usage.ToolCalls, b.limits.MaxToolCalls), true
 	}
 	return "", "", false
+}
+
+// ErrNegativeBudget 表示准入预算闭集里出现了负数：负数不是"不限制"，是配置错误。
+var ErrNegativeBudget = errors.New("console: budget values must not be negative")
+
+// ErrCreditCeiling 表示积分上限不在合法区间 (0, ceiling] 内：NaN / Inf / 非正 / 超上限
+// 都不是"更多额度"，一律拒绝。
+var ErrCreditCeiling = errors.New("console: max credits must be within (0, ceiling]")
+
+// BudgetPolicy 是宿主的准入预算策略：钳位常量由宿主持有，本层只承载算术与判定，
+// 不写死任何宿主策略值。
+type BudgetPolicy struct {
+	// StepCeiling 是模型调用步数的安全钳位；NormalizedStepLimit 把正数步数夹到这里。
+	StepCeiling int
+	// CreditCeiling 是积分上限的合法上界；ValidateCredits 要求积分上限落在 (0, CreditCeiling]。
+	CreditCeiling float64
+}
+
+// RequestBudget 是 run 准入时创建请求携带的预算闭集：宿主把请求里的预算结构投影过来
+// （形状与宿主的请求预算字段一一对应），本类型只承载判定与归一化算术。
+type RequestBudget struct {
+	// MaxCredits 是本轮积分上限；合法区间由宿主策略给定（见 ValidateCredits）。
+	MaxCredits float64 `json:"maxCredits,omitempty"`
+	// MaxGenerationTasks 是生成任务数上限；0 表示不限制。
+	MaxGenerationTasks int `json:"maxGenerationTasks,omitempty"`
+	// MaxVideoSeconds 是视频秒数上限；0 表示不限制。
+	MaxVideoSeconds int `json:"maxVideoSeconds,omitempty"`
+	// MaxSteps 是模型调用步数上限；0 表示不限制，正数在准入时夹到宿主策略钳位。
+	MaxSteps int `json:"maxSteps,omitempty"`
+}
+
+// ValidateNonNegative 拒绝负数预算：负数不是"不限制"，是配置错误。
+func (b RequestBudget) ValidateNonNegative() error {
+	if b.MaxGenerationTasks < 0 || b.MaxVideoSeconds < 0 || b.MaxSteps < 0 {
+		return ErrNegativeBudget
+	}
+	return nil
+}
+
+// ValidateCredits 校验积分上限的合法区间 (0, ceiling]。上限值是宿主的计费策略，由调用方
+// 传入。NaN 不是"不限制"，Inf 与超上限不是"更多额度"，一律拒绝。
+func (b RequestBudget) ValidateCredits(ceiling float64) error {
+	if math.IsNaN(b.MaxCredits) || math.IsInf(b.MaxCredits, 0) || b.MaxCredits <= 0 || b.MaxCredits > ceiling {
+		return ErrCreditCeiling
+	}
+	return nil
+}
+
+// NormalizedStepLimit 把步数上限归一化成准入要落库的判定值：0 = 不限制（与"未设置"同义），
+// 正数夹到 ceiling（宿主的安全钳位，防止一次请求携带无界步数）。
+func (b RequestBudget) NormalizedStepLimit(ceiling int) int {
+	if b.MaxSteps > 0 {
+		return min(b.MaxSteps, ceiling)
+	}
+	return 0
+}
+
+// StepsExhausted 是步数预算的判定算术：limit > 0 且已用步数达到 limit。准入归一化
+// （NormalizedStepLimit）与运行期判超必须共用这一份算术，两边的口径才不会各自漂移。
+func StepsExhausted(step, limit int) bool {
+	return limit > 0 && step >= limit
 }

@@ -84,12 +84,12 @@ func TestRunConfigWiringNilAndEmptyConfigBothResolveToZero(t *testing.T) {
 		{"nil 指针", nil},
 		{"指向零值配置", &CloudAgentRunConfig{}},
 	} {
-		runtimeName, err := service.cloudAgentRuntimeForRun(CloudAgentRequest{RunConfig: testCase.config})
+		resolved, err := service.resolveCloudAgentRunConfig(CloudAgentRequest{RunConfig: testCase.config})
 		if err != nil {
-			t.Fatalf("%s：cloudAgentRuntimeForRun error = %v, want nil", testCase.name, err)
+			t.Fatalf("%s：resolveCloudAgentRunConfig error = %v, want nil", testCase.name, err)
 		}
-		if runtimeName != "" {
-			t.Fatalf("%s：runtime = %q, want 空（缺省走注册表默认实现）", testCase.name, runtimeName)
+		if resolved.Runtime != "" {
+			t.Fatalf("%s：runtime = %q, want 空（缺省走注册表默认实现）", testCase.name, resolved.Runtime)
 		}
 		input := CloudAgentRunConfig{}
 		if testCase.config != nil {
@@ -108,7 +108,7 @@ func TestRunConfigWiringNilAndEmptyConfigBothResolveToZero(t *testing.T) {
 // TestRunConfigWiringRejectsUnknownRuntimeBeforeCreatingRun 断言未知 runtime 被拒且不建 run。
 func TestRunConfigWiringRejectsUnknownRuntimeBeforeCreatingRun(t *testing.T) {
 	service := &Service{dataDir: t.TempDir()}
-	if _, err := service.cloudAgentRuntimeForRun(CloudAgentRequest{RunConfig: &CloudAgentRunConfig{Runtime: "nonexistent-runtime"}}); err == nil {
+	if _, err := service.resolveCloudAgentRunConfig(CloudAgentRequest{RunConfig: &CloudAgentRunConfig{Runtime: "nonexistent-runtime"}}); err == nil {
 		t.Fatal("建 run 前的门禁必须拒绝未知 runtime，不得静默回退到默认实现")
 	}
 	// 完整建 run 路径：拒绝时不能留下任何任务。

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"yingce/backend/internal/agent/dramagon/console"
 	"yingce/backend/internal/auth"
 	"yingce/backend/internal/billing"
 	"yingce/backend/internal/canvas"
@@ -60,6 +61,9 @@ type Service struct {
 	taskRouteExecutor        *taskRouteExecutor
 	taskWorkerCoordinator    *taskWorkerCoordinator
 	taskLifecycleCoordinator *taskLifecycleCoordinator
+	// agentConsole 是操作台装配面（D-02 console 层，G-01-13 收口）：run 准入的预算与
+	// 路由判定经它承载；组合根装配一次，访问走 agentConsoleFacade()。
+	agentConsole             *console.Console
 	runtimeErr               error
 	pluginRuntime            *pluginRuntime
 	pluginRuntimeErr         error
@@ -214,6 +218,13 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	// 计费切面：真实实现装配在组合根；按是否存在计费订单逐次选实现。
 	service.billingAspect = billing.NewCredit(service.repo, providerErrorJudge{})
 	service.taskBillingCoordinator = newTaskBillingCoordinatorWithAspect(service.repo, service.billingAspect)
+	// 操作台装配面（D-02 console 层）：run 准入的预算归一化与执行路由判定经它承载
+	// （G-01-13 收口）。纯装配、无副作用；进程治理（Supervisor）不在此接 spawn 路径，
+	// 显式 deferred 到 phase 2（REQ-17），依据见 console 包头注释。
+	service.agentConsole = console.New(console.Options{
+		WorkspaceRoots: service.agentWorkspaceRoots(),
+		BudgetPolicy:   console.BudgetPolicy{StepCeiling: cloudAgentMaxStepsLimit, CreditCeiling: cloudAgentMaxCreditsLimit},
+	})
 	service.taskTerminalCoordinator = newTaskTerminalCoordinator(service)
 	service.taskRouteExecutor = newTaskRouteExecutor(service)
 	service.taskWorkerCoordinator = newTaskWorkerCoordinator(service)
@@ -293,6 +304,20 @@ func (s *Service) taskBilling() *taskBillingCoordinator {
 	}
 	// 部分单元测试直接构造 Service 字面量；延迟创建保持这些测试和内部工具兼容。
 	return newTaskBillingCoordinator(s.repo)
+}
+
+// agentConsoleFacade 返回操作台装配面：组合根显式装配（newService）的实例优先；直接构造
+// Service 字面量的单元测试按宿主惯例（照 taskBilling）惰性回退到默认装配，行为与显式
+// 装配一致（同一份策略常量与工作空间白名单根）。本函数不缓存回退实例：console.New 是
+// 纯构造，重复构造无副作用，也避免在 Service 上引入并发写。
+func (s *Service) agentConsoleFacade() *console.Console {
+	if s.agentConsole != nil {
+		return s.agentConsole
+	}
+	return console.New(console.Options{
+		WorkspaceRoots: s.agentWorkspaceRoots(),
+		BudgetPolicy:   console.BudgetPolicy{StepCeiling: cloudAgentMaxStepsLimit, CreditCeiling: cloudAgentMaxCreditsLimit},
+	})
 }
 
 // billingAspectFor 返回本次计费动作应使用的切面实现：

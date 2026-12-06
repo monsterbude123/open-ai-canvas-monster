@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"yingce/backend/internal/agent/dramagon/console"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -416,7 +417,8 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 		// Evicted read bodies must be obtainable again after compaction.
 		state.ProfileReads = nil
 	}
-	if stepLimit := cloudAgentStepLimit(state.Request); stepLimit > 0 && state.Step >= stepLimit {
+	// 步数上限那道闸：判超算术与准入归一化同源（console.StepsExhausted），口径不漂移。
+	if stepLimit := cloudAgentStepLimit(state.Request); console.StepsExhausted(state.Step, stepLimit) {
 		return s.failCloudAgent(run, &state, fmt.Sprintf("达到 %d 次模型调用上限，本轮已停止", stepLimit))
 	}
 	cloudAgentDrainInterjections(run.ID, &state)
