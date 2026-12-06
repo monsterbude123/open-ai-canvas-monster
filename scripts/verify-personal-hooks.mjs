@@ -176,7 +176,7 @@ try {
       CANVAS_REGISTRATION_ENABLED: "true",
       CANVAS_CORS_ORIGINS: process.env.CANVAS_CORS_ORIGINS || "http://localhost:3000",
     };
-    child = spawn(BINARY, [], { cwd: join(repoRoot, "backend"), env, stdio: ["ignore", logFd, logFd] });
+    child = spawn(BINARY, [], { cwd: join(repoRoot, "backend"), env, windowsHide: true, stdio: ["ignore", logFd, logFd] });
     child.on("error", (error) => console.log(`后端进程错误：${error.message}`));
 
     // 正控 ①：后端就绪。

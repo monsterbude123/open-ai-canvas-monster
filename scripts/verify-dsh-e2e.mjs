@@ -157,6 +157,8 @@ function runChild(command, args, { env, stdin, cwd = REPO_ROOT, timeoutMs = TIME
     const child = spawn(command, args, {
       cwd,
       env,
+      // windowsHide: Windows 上不设它会为每个子进程弹控制台窗口。
+      windowsHide: true,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
