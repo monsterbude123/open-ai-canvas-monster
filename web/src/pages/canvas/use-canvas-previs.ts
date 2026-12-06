@@ -10,9 +10,7 @@ import { resolvePrevisShotCameraMove } from "@/lib/canvas/previs/previs-camera-t
 import { findAvailableGenerationGroupPosition } from "@/lib/canvas/canvas-generation-layout";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { createPrevisSceneFromTemplate, type PrevisTemplateId } from "@/lib/canvas/previs/previs-templates";
-import type { DramaPrevisRequest } from "@/lib/canvas/drama-previs";
-import { dramaCastAssetCategory, dramaSegmentPrompt } from "@/lib/canvas/drama-canvas-projection";
-import { ensureDramaCanvasAssets } from "@/services/drama-canvas";
+import type { DramaPrevisRequest } from "@/lib/canvas/canvas-short-drama-contract";
 import { resourceFileUrl } from "@/services/api/resources";
 import { mergePrevisOutputPreview, upsertPrevisSceneById } from "@/lib/canvas/previs/previs-session";
 import { PREVIS_DEFAULT_WORLD } from "@/lib/canvas/previs/previs-world";
@@ -29,6 +27,14 @@ declare const __M_DRAMA__: boolean;
 
 /** 短剧域专属入口：档位关闭时整条省略为 null（不置成空函数），调用点据此抛可读错误。 */
 const loadDramaPrevisModule = __M_DRAMA__ ? () => import("@/lib/canvas/drama-previs") : null;
+/** 短剧剧情段排布与素材登记同样属短剧域：按档位 gate，档位关闭时不进产物。 */
+const loadDramaProjectionModule = __M_DRAMA__ ? () => import("@/lib/canvas/drama-canvas-projection") : null;
+const loadDramaCanvasModule = __M_DRAMA__ ? () => import("@/services/drama-canvas") : null;
+
+async function loadDramaCanvas() {
+    if (!loadDramaCanvasModule) throw new Error("当前部署未启用短剧，剧情段投送不可用");
+    return loadDramaCanvasModule();
+}
 
 type UseCanvasPrevisOptions = {
     projectId: string;
@@ -423,6 +429,8 @@ export function useCanvasPrevis({
             if (existing) return existing.node.id;
 
             const scene = buildDramaPrevisScene(request);
+            if (!loadDramaProjectionModule) throw new Error("当前部署未启用短剧，剧情段投送不可用");
+            const { dramaCastAssetCategory, dramaSegmentPrompt } = await loadDramaProjectionModule();
             const prompt = dramaSegmentPrompt(request.segment);
             const referenceInputs = request.segment.request.references.flatMap((reference) => (reference.sent && reference.resourceId ? [{ ...reference, resourceId: reference.resourceId, firstFrame: false }] : []));
             if (request.segment.request.firstFrameResourceId) {
@@ -432,7 +440,9 @@ export function useCanvasPrevis({
             const imageFor = (resourceId: string) => nodesRef.current.find((item) => item.type === CanvasNodeType.Image && item.metadata?.storageKey === `resource:${resourceId}`);
             const missing = referenceInputs.filter((reference) => !imageFor(reference.resourceId));
             const assetIds = missing.length
-                ? await ensureDramaCanvasAssets(
+                ? await (
+                      await loadDramaCanvas()
+                  ).ensureDramaCanvasAssets(
                       request.episode.projectId,
                       missing.map((reference) => ({ resourceId: reference.resourceId, title: `${reference.label} · ${reference.name}`, category: reference.kind === "image" ? "material" : dramaCastAssetCategory(reference.kind) })),
                   )

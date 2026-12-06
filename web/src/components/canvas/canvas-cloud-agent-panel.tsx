@@ -5,7 +5,7 @@ import { App, Button, Popover } from "antd";
 import { createPortal } from "react-dom";
 import { appQueryClient } from "@/lib/query-client";
 import { AGENT_CHANNELS_CHANGED, dramaAgentDestination, dramaProjectDestination, workspaceAgentDestination, sameAgentRequestTarget, type AgentRequestTarget } from "@/lib/agent-page-context";
-import { dramaKeys } from "@/lib/drama/drama-query-keys";
+import { dramaKeys } from "@/lib/canvas/canvas-short-drama-contract";
 import { useLocation, useNavigate } from "react-router";
 import { applyAgentPageControl, prepareBrowserFormApproval, type AgentPageControlApplyResult, type PreparedAgentFormAction } from "@/lib/agent-page-controls";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";

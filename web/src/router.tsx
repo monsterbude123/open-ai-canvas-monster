@@ -8,7 +8,6 @@ import { RequireSkillAdmin } from "@/components/auth/require-skill-admin";
 // 功能开关守卫包在页面 Suspense 之外，懒加载会让整个工作区退回全屏加载页；体积很小，直接静态引入。
 import { RequireFeature } from "@/components/auth/require-feature";
 import { FullScreenLoader, WorkspaceRouteLoader } from "@/components/ui/aceternity/full-screen-loader";
-import { StudioOpening } from "@/pages/projects/studio/studio-opening";
 import { workspaceRoutePages } from "@/lib/workspace-route-modules";
 import { preloadableLazy } from "@/lib/preloadable-lazy";
 import { CanvasRefreshShell } from "@/pages/canvas/canvas-refresh-shell";
@@ -227,7 +226,7 @@ function dramaWorkspaceRoutes(): RouteObject[] {
             path: "/projects/:projectId",
             element: (
                 <RequireAuth>
-                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />)}</RequireFeature>
                 </RequireAuth>
             ),
         },
@@ -235,7 +234,7 @@ function dramaWorkspaceRoutes(): RouteObject[] {
             path: "/projects/:projectId/e/:episodeId",
             element: (
                 <RequireAuth>
-                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />, <StudioOpening />)}</RequireFeature>
+                    <RequireFeature feature="shortDramaEnabled">{deferred(<ProjectDetailPage />)}</RequireFeature>
                 </RequireAuth>
             ),
         },
