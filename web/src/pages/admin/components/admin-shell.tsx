@@ -56,6 +56,7 @@ import { BrandLogoFrame } from "@/components/brand/brand-logo";
 import { publishWorkspaceSidebarCollapsed, readWorkspaceSidebarCollapsed, subscribeWorkspaceSidebarCollapsed } from "@/components/layout/workspace-sidebar-state";
 import { AppFeedbackProvider } from "@/components/layout/app-feedback";
 import { cn } from "@/lib/utils";
+import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -69,15 +70,8 @@ import "@/styles/admin-ui.css";
 import "../theme/admin-tokens.css";
 import "../theme/admin-chrome.css";
 
-// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
+// 部署档位模块开关统一读 @/lib/deploy-modules（由生成物 deploy-modules.generated.ts 派生）。
 // 菜单显隐与路由注册读同一份标记：被关域的页面不注册路由，菜单项也不出现（REQ-11 不另设第二套开关来源）。
-declare const __M_TRAFFIC__: boolean;
-declare const __M_ARK__: boolean;
-
-const deployModuleEnabled = {
-    traffic: __M_TRAFFIC__,
-    ark: __M_ARK__,
-} as const;
 
 type AdminNavigationItem = {
     path: string;
@@ -88,7 +82,7 @@ type AdminNavigationItem = {
     icon: ReactNode;
     requireFeature?: "frontendModelsEnabled";
     /** 部署档位关域时整项不出现（构建期常量，不读运行期配置）。 */
-    requireModule?: keyof typeof deployModuleEnabled;
+    requireModule?: DeployModuleKey;
 };
 
 type AdminNavigationGroup = { key: string; label: string; items: AdminNavigationItem[] };
@@ -194,7 +188,7 @@ function visibleNavigationGroups(features: Partial<Record<"frontendModelsEnabled
     return adminNavigation
         .map((group) => ({
             ...group,
-            items: group.items.filter((item) => (!item.requireFeature || features[item.requireFeature]) && (!item.requireModule || deployModuleEnabled[item.requireModule])),
+            items: group.items.filter((item) => (!item.requireFeature || features[item.requireFeature]) && (!item.requireModule || deployModuleEnabled(item.requireModule))),
         }))
         .filter((group) => group.items.length > 0);
 }

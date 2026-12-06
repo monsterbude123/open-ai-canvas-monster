@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowUpRight, Boxes, Clapperboard, Coins, CornerDownRigh
 import { Link } from "react-router";
 
 import { cn } from "@/lib/utils";
+import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
 import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/services/api/auth";
 import { useUserStore, type FeatureAvailability } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
@@ -36,6 +37,8 @@ type FeatureRow = {
     location: string;
     description: string;
     icon: ReactNode;
+    /** 该行对应的部署档位域：本档位没装载这一域时，这一行不可用（不是运行期开关语义）。 */
+    module?: DeployModuleKey;
     requires?: FeatureRequirement[];
     /** 只在上级开启时才有意义的子开关，渲染在上级下方。 */
     children?: FeatureRow[];
@@ -79,6 +82,7 @@ const featureGroups: FeatureGroup[] = [
                 location: "工作台 · 空间切换",
                 description: "开放公司、小组、成员邀请与素材共享。关闭后保留成员、积分和作品，重新开启即可继续使用。",
                 icon: <Boxes className="size-4" aria-hidden="true" />,
+                module: "teams",
                 requires: [{ key: "creditsEnabled", effect: "空间积分和收费生成不可用" }],
             },
             {
@@ -87,6 +91,7 @@ const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 短剧制作",
                 description: "关闭后隐藏入口，已有项目保留。",
                 icon: <Clapperboard className="size-4" aria-hidden="true" />,
+                module: "drama",
             },
             {
                 key: "imageWorkbenchEnabled",
@@ -94,6 +99,7 @@ const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 图片生成",
                 description: "电商 Agent 生成商品图也需要开启。关闭后历史作品保留。",
                 icon: <ImageIcon className="size-4" aria-hidden="true" />,
+                module: "workbench",
             },
             {
                 key: "videoWorkbenchEnabled",
@@ -101,6 +107,7 @@ const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 视频生成",
                 description: "商品视频也需要开启。关闭后历史作品保留。",
                 icon: <Video className="size-4" aria-hidden="true" />,
+                module: "workbench",
             },
             {
                 key: "ecommerceEnabled",
@@ -108,6 +115,7 @@ const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 电商 Agent",
                 description: "关闭后隐藏入口且不能新建商品创作，已有项目和作品保留。",
                 icon: <ShoppingBag className="size-4" aria-hidden="true" />,
+                module: "ecommerce",
                 requires: [{ key: "imageWorkbenchEnabled", effect: "用户不能生成商品图" }],
                 link: { to: "/admin/ecommerce/agent", label: "电商 Agent 配置" },
                 children: [
@@ -117,6 +125,7 @@ const featureGroups: FeatureGroup[] = [
                         location: "电商 Agent 内",
                         description: "从商品图片制作视频。",
                         icon: <Clapperboard className="size-4" aria-hidden="true" />,
+                        module: "ecommerce",
                         requires: [{ key: "videoWorkbenchEnabled", effect: "商品视频不能生成" }],
                     },
                 ],
@@ -197,9 +206,11 @@ const allFeatureRows = featureGroups.flatMap((group) => group.rows.flatMap((row)
 const featureByKey = new Map(allFeatureRows.map((item) => [item.key, item]));
 const parentByKey = new Map(allFeatureRows.flatMap((row) => (row.children || []).map((child) => [child.key, row.key] as const)));
 
-type RowState = "on" | "off" | "partial" | "blocked";
+type RowState = "on" | "off" | "partial" | "blocked" | "notLoaded";
 
 function rowState(features: FeatureAvailability, row: FeatureRow): RowState {
+    // 本档位没装载的域不是运行期开关：管理员改不动，也不该显示成「已开放」。
+    if (row.module && !deployModuleEnabled(row.module)) return "notLoaded";
     const parent = parentByKey.get(row.key);
     if (parent && !features[parent]) return "blocked";
     if (!features[row.key]) return "off";
@@ -365,6 +376,7 @@ export default function FeatureAvailabilityPanel() {
     }
 
     const states = allFeatureRows.map((row) => rowState(draftFeatures, row));
+    // 未装载（本档位没这个模块）与已关闭是两种语义，都不计入「已开放」。
     const openCount = states.filter((state) => state === "on" || state === "partial").length;
     const partialCount = states.filter((state) => state === "partial").length;
 
@@ -391,7 +403,11 @@ export default function FeatureAvailabilityPanel() {
 
             {featureGroups.map((group) => {
                 const rows = groupRows(group);
-                const enabled = rows.filter((row) => draftFeatures[row.key] && rowState(draftFeatures, row) !== "blocked").length;
+                // 未装载的域不算已开放（它不属于本档位的功能集合）。
+                const enabled = rows.filter((row) => {
+                    const state = rowState(draftFeatures, row);
+                    return draftFeatures[row.key] && state !== "blocked" && state !== "notLoaded";
+                }).length;
                 return (
                     <section key={group.id} className="afp-group" aria-labelledby={`afp-group-${group.id}`}>
                         <header className="afp-group-header">
@@ -432,6 +448,8 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
             <AdminStatusBadge label="缺少依赖" tone="warning" />
         ) : state === "blocked" ? (
             <AdminStatusBadge label={`需先开启${parentTitle}`} tone="neutral" />
+        ) : state === "notLoaded" ? (
+            <AdminStatusBadge label="本档位未装载" tone="neutral" />
         ) : (
             <AdminStatusBadge label="已关闭" tone="neutral" />
         );
@@ -455,6 +473,12 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
                             </Link>
                         ) : null}
                     </p>
+                    {state === "notLoaded" ? (
+                        <p className="afp-row-warning">
+                            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>本档位未装载该模块，需换部署档位才能开放</span>
+                        </p>
+                    ) : null}
                     {missing.map((requirement) => (
                         <p key={requirement.key} className="afp-row-warning">
                             <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -472,9 +496,10 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
                 {badge}
                 <Switch
                     // 上级关闭时子开关不生效，按关闭显示；保存的值不变，上级重新开启后恢复。
-                    checked={state !== "blocked" && draft[row.key]}
+                    // 本档位未装载的模块同样按关闭显示且不可点：改了也不生效。
+                    checked={state !== "blocked" && state !== "notLoaded" && draft[row.key]}
                     loading={savingKey === row.key}
-                    disabled={savingKey !== null || state === "blocked"}
+                    disabled={savingKey !== null || state === "blocked" || state === "notLoaded"}
                     onChange={(checked) => onChange(row.key, checked)}
                     aria-label={`${row.title}，切换后立即保存`}
                 />

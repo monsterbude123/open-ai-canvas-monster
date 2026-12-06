@@ -136,11 +136,15 @@ test("画布面板的执行 Agent 选项改由管理台配置驱动，不再用�
 
 test("侧栏条目按档位常量 + 运行期开关 + 执行 Agent 配置三闸判定", () => {
     const sidebar = readSource("components/layout/workspace-sidebar-nav.tsx");
-    assert.ok(sidebar.includes("declare const __M_DRAMA__: boolean;"), "侧栏必须读编译期档位常量");
-    assert.ok(sidebar.includes("declare const __M_ECOMMERCE__: boolean;"));
-    assert.ok(sidebar.includes("declare const __M_WORKBENCH__: boolean;"));
-    assert.ok(sidebar.includes("declare const __M_TEAMS__: boolean;"));
+    // 档位这一闸的标记源搬到了 lib（单一来源），但「侧栏条目仍受编译期档位约束」这条契约不变：
+    // 每个域条目都要把档位判定传进三闸函数，缺一个域即红。
+    assert.ok(sidebar.includes('from "@/lib/deploy-modules"'), "侧栏必须读统一的档位派生（单一来源）");
+    assert.ok(!/declare const __M_/.test(sidebar), "侧栏不得再自带写死的档位常量声明");
+    for (const domain of ["drama", "ecommerce", "workbench", "teams"]) {
+        assert.ok(sidebar.includes(`deployModuleEnabled("${domain}")`), `侧栏的 ${domain} 域必须走编译期档位闸`);
+    }
     assert.ok(sidebar.includes("sidebarEntryVisible("), "侧栏条目必须走三闸判定");
+    assert.ok(sidebar.includes("moduleEnabled: deployModuleEnabled("), "三闸的档位这一闸不得被摘掉");
     assert.ok(sidebar.includes("agentKey: NAV_AGENT_KEYS.projects"), "短剧条目必须声明对应的执行 Agent");
     assert.ok(sidebar.includes("agentKey: NAV_AGENT_KEYS.ecommerce"), "电商条目必须声明对应的执行 Agent");
     assert.ok(sidebar.includes("loadAgentRuntimes()"), "侧栏必须读执行 Agent 配置");

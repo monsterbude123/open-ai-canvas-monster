@@ -16,6 +16,7 @@ import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useWalletBalance } from "@/hooks/use-wallet-balance";
 import { useSpaceCreditOverview } from "@/hooks/use-space-credit-overview";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
+import { deployModuleEnabled } from "@/lib/deploy-modules";
 import { workspacePageTitleKey } from "@/lib/workspace-page-title";
 import { teamCredits, teamIdFromPath } from "@/lib/team-query-keys";
 import { openTeamInvitations } from "./team-invitation-center";
@@ -30,10 +31,13 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
     const widgets = useWidgets();
     const creditsEnabled = widgets["credits-balance"];
     const teamsEnabled = useUserStore((state) => state.features.teamsEnabled);
+    // 团队入口：编译期档位 AND 运行期开关（D-27）。档位没装团队域时不出现团队入口，
+    // 顶栏退回个人积分与个人钱包。
+    const teamsAvailable = deployModuleEnabled("teams") && teamsEnabled;
     const BalanceMark = useThemePack()?.creditMark ?? Coins;
     const { pathname } = useLocation();
     const teamId = teamIdFromPath(pathname);
-    const { availableMicrocredits } = useWalletBalance(user?.id, creditsEnabled && !teamsEnabled);
+    const { availableMicrocredits } = useWalletBalance(user?.id, creditsEnabled && !teamsAvailable);
     const overview = useSpaceCreditOverview();
     const data = overview.isError ? undefined : overview.data;
     const scopedCredit = data?.spaces.find((space) => space.teamId === teamId);
@@ -64,7 +68,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
             <div className="app-workspace-topbar-actions">
                 {creditsEnabled && (
                     <div className="app-workspace-topbar-wallet">
-                        {teamsEnabled && user ? (
+                        {teamsAvailable && user ? (
                             <button type="button" className="app-workspace-topbar-credit-pill space-credit-pill" aria-haspopup="dialog" aria-label={spaceLabel} title={spaceLabel} onClick={openSpaceDirectory}>
                                 <BalanceMark aria-hidden />
                                 <span>{spaceTitle}</span>
@@ -78,7 +82,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                                 <strong>{balance}</strong>
                             </button>
                         )}
-                        {teamsEnabled && teamId ? (
+                        {teamsAvailable && teamId ? (
                             <Link className="app-workspace-topbar-topup" to={`/teams/${encodeURIComponent(teamId)}/wallet`}>
                                 查看额度
                             </Link>
@@ -92,7 +96,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                 <div className="app-workspace-topbar-utilities">
                     <LanguageMenu />
                     {user ? <TopbarFeedbackButton /> : null}
-                    {user && teamsEnabled ? (
+                    {user && teamsAvailable ? (
                         <button type="button" className="app-workspace-topbar-icon-button" aria-label="团队邀请" title="团队邀请" onClick={openTeamInvitations}>
                             <UserPlus />
                         </button>
