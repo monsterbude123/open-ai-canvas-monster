@@ -86,6 +86,16 @@ const EXCLUSIONS = [
     module: "workbench",
     reason: "技能工作台属「技能库」域；registry 判定技能库 = core（不可裁，F8），不属于创建台域",
   },
+  {
+    prefix: "src/i18n/messages/areas/drama/",
+    module: "drama",
+    reason: "i18n 区域文案目录属核心 i18n 设施——同目录下 create/library/account/canvasPage/canvasA~C 七个区域本就登记为核心，仓库没有「文案随域开关」的机制；域能力本身（短剧页面/API/库）在 personal 档位不装载，随核心常驻的只有文案字典（7 文件 / 约 1.2KB 源码）。域名表从未登记前端 i18n 区域目录，脚本按目录 token 前缀归域属启发式误判（裁决见 .planning/02-CONTEXT.md D-29）",
+  },
+  {
+    prefix: "src/i18n/messages/areas/ecommerce/",
+    module: "ecommerce",
+    reason: "同 drama：i18n 区域文案目录属核心 i18n 设施，随核心常驻的只有文案字典（约 1.2KB 源码）；D-29",
+  },
 ];
 
 // 开放项：归属说不清，既不 gate 也不计入任何计数，单列汇报待主上下文裁决。
