@@ -681,11 +681,17 @@ func (s *Service) failCloudAgent(run *model.CloudAgentExecution, state *cloudAge
 // failCloudAgentAdmission records deterministic tool admission failures in the
 // same checkpoint transaction. Transient repository errors must still escape
 // the caller so the scheduler can retry them.
-func failCloudAgentAdmission(current *model.CloudAgentExecution, state *cloudAgentRuntime, runID string, err error) error {
+//
+// 工具准入失败也是一条终态路径：验收结论以事件写回，形态与完成 / 失败两处一致。
+// 收口成方法（不是包级函数）是因为验收结论由 policy 给出，宿主得有 service 句柄才能问它。
+func (s *Service) failCloudAgentAdmission(current *model.CloudAgentExecution, state *cloudAgentRuntime, runID string, err error) error {
 	message := cloudAgentSafeToolError(err)
 	current.Status = "failed"
 	current.FailureMessage = message
 	state.Approval = nil
+	if !cloudAgentHasVerdictEvent(state) {
+		s.cloudAgentRecordVerdict(runID, state, false, message)
+	}
 	state.event(runID, "run_failed", map[string]any{
 		"text":   message,
 		"reason": "tool_admission_failed",

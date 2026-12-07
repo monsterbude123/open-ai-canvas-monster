@@ -451,7 +451,7 @@ func (s *Service) advanceCloudAgentReadBatch(run *model.CloudAgentExecution, sta
 				cloudAgentMarkReadLoopNudge(state, item.call, readLoopErr.Count)
 				break
 			}
-			cloudAgentRecordToolResult(current, state, item.call, item.result, item.err)
+			s.cloudAgentRecordToolResult(current, state, item.call, item.result, item.err)
 		}
 		if state.ReadLoopNudge && len(outcomes) > 0 {
 			state.event(run.ID, "read_loop_guard", map[string]any{
@@ -583,12 +583,12 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 				if mutationErr != nil {
 					var argumentErr *cloudAgentArgumentError
 					if errors.As(mutationErr, &argumentErr) {
-						cloudAgentRecordToolResult(current, state, call, nil, mutationErr)
+						s.cloudAgentRecordToolResult(current, state, call, nil, mutationErr)
 						return cloudAgentSave(current, state)
 					}
 					var appErr *AppError
 					if errors.As(mutationErr, &appErr) && appErr != nil {
-						return failCloudAgentAdmission(current, state, run.ID, mutationErr)
+						return s.failCloudAgentAdmission(current, state, run.ID, mutationErr)
 					}
 					return mutationErr
 				}
@@ -717,7 +717,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 		}
 		var readLoopErr *cloudAgentReadLoopError
 		if errors.As(toolErr, &readLoopErr) {
-			cloudAgentRecordToolResult(current, state, call, map[string]any{
+			s.cloudAgentRecordToolResult(current, state, call, map[string]any{
 				"readLoopGuard": true,
 				"message":       "重复只读调用已软收敛，请使用已有结果继续；运行仍可继续",
 			}, nil)
@@ -735,7 +735,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 			payload, _ := result.(map[string]any)
 			if payload["phase"] == "question" {
 				state.event(run.ID, "user_question", payload)
-				cloudAgentRecordToolResult(current, state, call, result, nil)
+				s.cloudAgentRecordToolResult(current, state, call, result, nil)
 				skipRemainingCloudAgentCalls(run.ID, state)
 				current.Status = "completed"
 				// 提问收尾也是一条终态路径：结论以事件写回，形态与完成 / 失败两处一致。
@@ -744,10 +744,10 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 			}
 			// The server-side round limit turns further questions into a normal
 			// tool result so the model must continue with safe defaults.
-			cloudAgentRecordToolResult(current, state, call, result, nil)
+			s.cloudAgentRecordToolResult(current, state, call, result, nil)
 			return cloudAgentSave(current, state)
 		}
-		cloudAgentRecordToolResult(current, state, call, result, toolErr)
+		s.cloudAgentRecordToolResult(current, state, call, result, toolErr)
 		if toolErr == nil && cloudAgentPageObservationRequired(call, result) {
 			state.PendingPageObservation = &cloudAgentPageObservation{
 				CallID:      call.ID,

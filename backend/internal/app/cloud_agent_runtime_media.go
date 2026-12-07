@@ -239,7 +239,7 @@ func (s *Service) cloudAgentMediaError(run *model.CloudAgentExecution, state *cl
 			err = cloudAgentWrapMediaAdmissionError(err)
 		}
 		toolName := state.Calls[state.CallIndex].Function.Name
-		cloudAgentRecordToolResult(current, state, state.Calls[state.CallIndex], map[string]any{"phase": phase, "taskSubmitted": submitted}, err)
+		s.cloudAgentRecordToolResult(current, state, state.Calls[state.CallIndex], map[string]any{"phase": phase, "taskSubmitted": submitted}, err)
 		// Any admission failure advances the call into the repair path. Do not let
 		// a prepared quote from the failed attempt leak into the corrected call.
 		state.AutoPreparedMedia = nil

@@ -574,6 +574,99 @@ func TestCloudAgentPolicyVerdictCoversEveryFinalizationPath(t *testing.T) {
 				return s, root.ID
 			},
 		},
+		{
+			// 工具纠偏耗尽（清单第 16 行）：修正后的画布写入一直不合规，纠偏预算用尽后判死。
+			name:        "工具纠偏耗尽",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, db, _, _ := creationTestService(t)
+				canvas := model.CanvasProject{ID: "agent-canvas", UserID: "user", PayloadJSON: `{"nodes":[],"connections":[]}`}
+				if err := db.Create(&canvas).Error; err != nil {
+					t.Fatal(err)
+				}
+				req := agentTestRequest()
+				req.PermissionMode = "auto"
+				// 独立幂等键：同一幂等键会被重放成同一个 run，这条路径要自己的 run。
+				req.IdempotencyKey = fmt.Sprintf("policy-verdict-tool-repair-%d", time.Now().UnixNano())
+				root, err := s.CreateCloudAgentRun("user", req, "")
+				if err != nil {
+					t.Fatalf("创建 run 失败：%v", err)
+				}
+				doc, _ := creationDocument(canvas.PayloadJSON)
+				hash := cloudAgentCanvasHash(doc)
+				bad := `{"snapshotHash":"` + hash + `","ops":[{"id":"note","nodeType":"text"}]}`
+				load := func() (*model.CloudAgentExecution, cloudAgentRuntime) {
+					t.Helper()
+					run, err := s.repo.CloudAgent("user", root.ID)
+					if err != nil {
+						t.Fatalf("读取 run 失败：%v", err)
+					}
+					state, err := cloudAgentDecode(run)
+					if err != nil {
+						t.Fatalf("解码运行态失败：%v", err)
+					}
+					return run, state
+				}
+				advance := func() {
+					t.Helper()
+					if err := s.advanceCloudAgentByID("user", root.ID); err != nil {
+						t.Fatalf("推进失败：%v", err)
+					}
+				}
+				inject := func(id, tool, args string) {
+					t.Helper()
+					_, state := load()
+					if state.ActiveTaskID == "" {
+						t.Fatal("缺少续接任务")
+					}
+					call := cloudAgentCall{ID: id}
+					call.Function.Name, call.Function.Arguments = tool, args
+					body, _ := json.Marshal(map[string]any{"toolCalls": []cloudAgentCall{call}})
+					if err := db.Model(&model.Task{}).Where("id = ?", state.ActiveTaskID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "result_json": string(body)}).Error; err != nil {
+						t.Fatal(err)
+					}
+					// 两步推进：先吃掉这次工具结果，再排下一轮模型任务（缺一次就没有续接任务）。
+					advance()
+					advance()
+				}
+				for attempt := 1; attempt <= cloudAgentToolAttemptLimit; attempt++ {
+					inject(fmt.Sprintf("bad-%d", attempt), "canvas_apply_ops", bad)
+					advance()
+					if attempt == cloudAgentToolAttemptLimit {
+						break
+					}
+					// 纠偏流程要求重新读一次画布再改：快照哈希变了才允许下一次写入。
+					inject(fmt.Sprintf("read-%d", attempt), "canvas_get_state", `{}`)
+					advance()
+				}
+				return s, root.ID
+			},
+		},
+		{
+			// 工具准入失败（清单第 17 行）：写入前置校验拒绝，run 直接判死。
+			name:        "工具准入失败",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				run, err := s.repo.CloudAgent("user", runID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				state, decodeErr := cloudAgentDecode(run)
+				if decodeErr != nil {
+					t.Fatalf("解码运行态失败：%v", decodeErr)
+				}
+				// 准入失败在同一个检查点事务里落终态与事件（与生产路径同形）。
+				err = s.repo.MutateCloudAgent("user", runID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+					return s.failCloudAgentAdmission(current, &state, runID, errors.New("工具准入失败：画布写入被拒"))
+				})
+				if err != nil {
+					t.Fatalf("写准入失败终态失败：%v", err)
+				}
+				return s, runID
+			},
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			s, runID := testCase.trigger(t)

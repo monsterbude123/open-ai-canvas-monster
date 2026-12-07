@@ -1158,7 +1158,7 @@ func (s *Service) advanceCloudAgentMediaBatchControl(run *model.CloudAgentExecut
 		s.storageMu.Lock()
 		defer s.storageMu.Unlock()
 		return s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
-			cloudAgentRecordToolResult(current, state, call, result, toolErr)
+			s.cloudAgentRecordToolResult(current, state, call, result, toolErr)
 			return cloudAgentSave(current, state)
 		})
 	}
@@ -1190,7 +1190,7 @@ func (s *Service) advanceCloudAgentMediaBatchControl(run *model.CloudAgentExecut
 				return err
 			}
 			s.emitCloudAgentMediaBatchProgress(run.ID, state, changed...)
-			cloudAgentRecordToolResult(current, state, call, cloudAgentMediaBatchResult(batch), nil)
+			s.cloudAgentRecordToolResult(current, state, call, cloudAgentMediaBatchResult(batch), nil)
 			return cloudAgentSave(current, state)
 		})
 	case "continue":
