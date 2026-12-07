@@ -415,11 +415,7 @@ test("两把尺子的排除项同源：判据脚本与守卫对同一个域的�
     }
     for (const rule of DOMAINS) {
         const expected = (scriptExclusions.get(rule.key) ?? []).map(repoRelative).sort();
-        assert.deepEqual(
-            rule.exclusions.map(repoRelative).sort(),
-            expected,
-            `域 ${rule.key} 的排除项与判据脚本不一致：守卫 ${JSON.stringify(rule.exclusions)} vs 脚本 ${JSON.stringify(expected)}`,
-        );
+        assert.deepEqual(rule.exclusions.map(repoRelative).sort(), expected, `域 ${rule.key} 的排除项与判据脚本不一致：守卫 ${JSON.stringify(rule.exclusions)} vs 脚本 ${JSON.stringify(expected)}`);
         const scriptRule = scriptRules.get(rule.key);
         assert.ok(scriptRule, `判据脚本里没有域 ${rule.key} 的规则`);
         assert.deepEqual(rule.dirs.map(repoRelative), scriptRule.dirs, `域 ${rule.key} 的 dirs 与判据脚本不一致`);
