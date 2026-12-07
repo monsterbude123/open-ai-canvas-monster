@@ -125,6 +125,7 @@ const adminNavigation: AdminNavigationGroup[] = [
             { path: "/admin/request-protocols", keywords: "请求协议 接口 供应商 映射 声明式 插件 版本", label: "请求协议", shortLabel: "协议", icon: <PlugZap className="size-4" /> },
             { path: "/admin/models", keywords: "前台模型 逻辑模型 能力", label: "前台模型", shortLabel: "模型", icon: <Layers3 className="size-4" />, requireFeature: "frontendModelsEnabled" },
             { path: "/admin/agent-runtimes", keywords: "Agent 运行时 执行体 CLI dramagon dsh codex claude-code 渠道 模型", label: "Agent 运行时", shortLabel: "运行", icon: <Bot className="size-4" /> },
+            { path: "/admin/system-channel-api-keys", keywords: "渠道 API Key 密钥 凭据 签发 吊销 Bearer 频次", label: "渠道 API Key", shortLabel: "API Key", icon: <KeyRound className="size-4" /> },
         ],
     },
     {

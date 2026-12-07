@@ -344,6 +344,41 @@ func isReservedAPIPathPrefix(value string) bool {
 	}
 }
 
+// 系统渠道失败的机器可读原因码：管理台据此区分「上游真的不确定」与「宿主侧读/写失败」。
+// 待核对备注同时写人话原因，便于人工核对。
+const (
+	systemProxyReasonConnectFailed    = "system_proxy_connect_failed"
+	systemProxyReasonUpstreamRead     = "system_proxy_upstream_read_failed"
+	systemProxyReasonClientWrite      = "system_proxy_client_write_failed"
+	systemProxyReasonResponseTooLarge = "system_proxy_response_too_large"
+	systemProxyReasonUpstreamTimeout  = "system_proxy_upstream_524"
+	systemProxyReasonSettleFailed     = "system_proxy_settle_failed"
+	systemProxyReasonLogWriteFailed   = "system_proxy_log_write_failed"
+	systemProxyReasonRefundFailed     = "system_proxy_refund_failed"
+)
+
+// systemProxyUncertainNote 拼出待核对备注：机器可读原因码在前，人话原因在后。
+func systemProxyUncertainNote(reason string, text string) string {
+	return reason + ": " + text
+}
+
+// systemProxyReadFailureNote 把流式与非流式的读取失败映射成可区分的待核对备注。
+func systemProxyReadFailureNote(readErr error) string {
+	switch {
+	case errors.Is(readErr, errSystemProxyResponseTooLarge):
+		return systemProxyUncertainNote(systemProxyReasonResponseTooLarge, "上游已响应但流式响应体超过限制，费用状态待核对")
+	case errors.Is(readErr, errSystemProxyClientWriteFailed):
+		return systemProxyUncertainNote(systemProxyReasonClientWrite, "响应写回客户端失败，费用状态待核对")
+	default:
+		return systemProxyUncertainNote(systemProxyReasonUpstreamRead, "上游响应读取中断，费用状态待核对")
+	}
+}
+
+// systemProxyResponseTooLargeNote 是非流式响应体超过上限时的待核对备注。
+func systemProxyResponseTooLargeNote() string {
+	return systemProxyUncertainNote(systemProxyReasonResponseTooLarge, "上游已响应但响应体超过限制，费用状态待核对")
+}
+
 func proxySystemRequest(c *gin.Context, svc *service.Service, user *model.User, channel *model.ModelChannel) {
 	proxySystemRequestPath(c, svc, user, channel, c.Param("path"))
 }
@@ -520,7 +555,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if err != nil {
 		status = model.ApiCallStatusFailed
 		errorText = err.Error()
-		markSystemProxyBillingUncertain(svc, billingOrderID, "系统渠道连接中断，费用状态待核对")
+		markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyUncertainNote(systemProxyReasonConnectFailed, "系统渠道连接中断，费用状态待核对"))
 		logAttempt(nil)
 		fail(c, http.StatusBadGateway, errors.New("系统渠道连接失败"))
 		return
@@ -541,11 +576,7 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	if readErr != nil {
 		status = model.ApiCallStatusFailed
 		errorText = readErr.Error()
-		billingNote := "系统渠道响应读取失败，费用状态待核对"
-		if errors.Is(readErr, errSystemProxyResponseTooLarge) {
-			billingNote = "上游已响应但流式响应体超过限制，费用状态待核对"
-		}
-		markSystemProxyBillingUncertain(svc, billingOrderID, billingNote)
+		markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyReadFailureNote(readErr))
 		logAttempt(responseBody)
 		// SSE 响应头已经发送，流中断后只能关闭连接；非流式响应仍返回结构化错误。
 		if !streamed {
@@ -554,19 +585,19 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		return
 	}
 	if int64(len(responseBody)) > responseLimit {
-		markSystemProxyBillingUncertain(svc, billingOrderID, "上游已响应但响应体超过限制，费用状态待核对")
+		markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyResponseTooLargeNote())
 		fail(c, http.StatusBadGateway, fmt.Errorf("系统渠道响应超过 %dMB 限制", policy.Request.SystemRelayResponseMB))
 		return
 	}
 	logErr := logAttempt(responseBody)
 	if status == model.ApiCallStatusSucceeded {
 		if logErr != nil {
-			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但调用日志写入失败，费用状态待核对")
+			markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyUncertainNote(systemProxyReasonLogWriteFailed, "上游成功但调用日志写入失败，费用状态待核对"))
 		} else if err := svc.SettleBilling(billingOrderID, ""); err != nil {
-			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但积分结算失败："+err.Error())
+			markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyUncertainNote(systemProxyReasonSettleFailed, "上游成功但积分结算失败："+err.Error()))
 		}
 	} else if statusCode == 524 || imageUsageBilling {
-		markSystemProxyBillingUncertain(svc, billingOrderID, "上游返回 524，费用状态待核对")
+		markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyUncertainNote(systemProxyReasonUpstreamTimeout, "上游返回 524，费用状态待核对"))
 	} else {
 		refundSystemProxyBilling(svc, billingOrderID, "上游明确返回失败")
 	}
@@ -600,7 +631,7 @@ func refundSystemProxyBilling(svc *service.Service, billingOrderID string, reaso
 	if err := svc.RefundBilling(billingOrderID, reason); err != nil {
 		log.Printf("system proxy billing refund failed: billing_order_id=%s error=%v", billingOrderID, err)
 		// 退款写失败不能当没发生：转待核对，避免订单停在 running 被当成已扣费。
-		markSystemProxyBillingUncertain(svc, billingOrderID, "退款失败，费用状态待核对："+err.Error())
+		markSystemProxyBillingUncertain(svc, billingOrderID, systemProxyUncertainNote(systemProxyReasonRefundFailed, "退款失败，费用状态待核对："+err.Error()))
 	}
 }
 
@@ -696,8 +727,13 @@ func systemProxyCurrentUser(c *gin.Context, svc *service.Service, channelID stri
 	if !svc.APIKeyAuthChannelEnabled(channelID) {
 		return nil, cookieErr
 	}
-	apiKeyUser, keyErr := svc.APIKeyAuthUser(rawKey)
+	apiKeyUser, keyErr := svc.APIKeyAuthUser(c.Request.Context(), rawKey, channelID)
 	if keyErr != nil || apiKeyUser == nil {
+		// 频次超限有自己的原因码；其余失败沿用 cookie 路径的错误，保持既有错误码与文案不变。
+		var appErr *service.AppError
+		if errors.As(keyErr, &appErr) && appErr.Reason == service.ReasonRateLimited {
+			return nil, appErr
+		}
 		return nil, cookieErr
 	}
 	if expected := c.GetHeader("X-Canvas-Expected-User"); expected != "" && expected != apiKeyUser.ID {

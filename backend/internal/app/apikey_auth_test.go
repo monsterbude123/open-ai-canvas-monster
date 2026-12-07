@@ -1,28 +1,44 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	_ "modernc.org/sqlite"
 )
 
 // newAPIKeyAuthTestService 构造只迁移本用例所需表的 service。
-// 本机无 cgo 时 sqlite 驱动不可用，requireSQLiteDriver 按仓库既有约定跳过（CI 上会真跑）。
-// 纯逻辑断言放在不依赖 DB 的用例里，保证无 cgo 时仍然真跑。
+// 用纯 Go 的 sqlite 驱动（modernc），本机没有 cgo 时同样能真跑。
 func newAPIKeyAuthTestService(t *testing.T) (*Service, *gorm.DB) {
 	t.Helper()
-	requireSQLiteDriver(t)
-	db := newSQLiteTestDB(t)
-	if err := db.AutoMigrate(&model.SystemSetting{}, &model.User{}); err != nil {
+	db, err := gorm.Open(sqlite.New(sqlite.Config{DriverName: "sqlite", DSN: "file:" + newID() + "?mode=memory&cache=shared"}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开测试库失败：%v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("获取测试库连接失败：%v", err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close test database: %v", err)
+		}
+	})
+	if err := db.AutoMigrate(&model.SystemSetting{}, &model.User{}, &model.ModelChannel{}, &model.AdminAuditEvent{}); err != nil {
 		t.Fatalf("迁移测试表失败：%v", err)
 	}
 	return &Service{repo: repository.New(db)}, db
@@ -70,7 +86,14 @@ func TestAPIKeyAuthStoresOnlyHash(t *testing.T) {
 // TestAPIKeyAuthPersistsOnlyHash 断言签发后落库内容只有哈希。
 func TestAPIKeyAuthPersistsOnlyHash(t *testing.T) {
 	svc, db := newAPIKeyAuthTestService(t)
-	issued, err := svc.IssueAPIKey("user-1", "回归")
+	actor := &model.User{ID: "admin-1", Username: "admin-1", DisplayName: "管理员", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	if err := db.Create(actor).Error; err != nil {
+		t.Fatalf("写入管理员失败：%v", err)
+	}
+	if err := db.Create(&model.User{ID: "user-1", Username: "u1", DisplayName: "使用者", Role: model.UserRoleUser, Status: model.UserStatusActive}).Error; err != nil {
+		t.Fatalf("写入用户失败：%v", err)
+	}
+	issued, err := svc.AdminIssueAPIKey(actor, "user-1", "回归", nil, 0)
 	if err != nil {
 		t.Fatalf("签发失败：%v", err)
 	}
@@ -78,10 +101,10 @@ func TestAPIKeyAuthPersistsOnlyHash(t *testing.T) {
 	if err := db.First(&record, "key = ?", apiKeyAuthSettingKey).Error; err != nil {
 		t.Fatalf("读取配置失败：%v", err)
 	}
-	if strings.Contains(record.ValueJSON, issued) {
+	if strings.Contains(record.ValueJSON, issued.Plaintext) {
 		t.Fatalf("落库内容包含明文 Key：%s", record.ValueJSON)
 	}
-	if !strings.Contains(record.ValueJSON, APIKeyHash(issued)) {
+	if !strings.Contains(record.ValueJSON, APIKeyHash(issued.Plaintext)) {
 		t.Fatalf("落库内容缺少哈希：%s", record.ValueJSON)
 	}
 }
@@ -101,9 +124,9 @@ func TestAPIKeyAuthVerifiesWithConstantTimeCompare(t *testing.T) {
 		},
 	}
 
-	userID, enabled, err := verifyAPIKeyInSetting(setting, rawKey)
-	if err != nil || !enabled || userID != "user-1" {
-		t.Fatalf("正确 Key 应通过：userID=%q enabled=%v err=%v", userID, enabled, err)
+	grant, enabled, err := verifyAPIKeyInSetting(setting, rawKey)
+	if err != nil || !enabled || grant.UserID != "user-1" {
+		t.Fatalf("正确 Key 应通过：userID=%q enabled=%v err=%v", grant.UserID, enabled, err)
 	}
 
 	_, enabled, unknownErr := verifyAPIKeyInSetting(setting, otherKey)
@@ -169,9 +192,9 @@ func TestAPIKeyAuthEnabledAndChannelScoped(t *testing.T) {
 		Channels: map[string]bool{"channel-1": true},
 		Keys:     []APIKeyAuthGrant{{KeyHash: APIKeyHash(rawKey), UserID: "user-1", Enabled: true}},
 	}
-	userID, enabled, err := verifyAPIKeyInSetting(setting, rawKey)
-	if err != nil || !enabled || userID != "user-1" {
-		t.Fatalf("启用后正确 Key 应通过：userID=%q enabled=%v err=%v", userID, enabled, err)
+	grant, enabled, err := verifyAPIKeyInSetting(setting, rawKey)
+	if err != nil || !enabled || grant.UserID != "user-1" {
+		t.Fatalf("启用后正确 Key 应通过：userID=%q enabled=%v err=%v", grant.UserID, enabled, err)
 	}
 	if !apiKeyAuthChannelEnabled(setting, "channel-1") {
 		t.Fatal("已开启的渠道位应通过")
@@ -208,7 +231,7 @@ func TestAPIKeyAuthEnabledInStorage(t *testing.T) {
 	if svc.APIKeyAuthChannelEnabled("channel-2") {
 		t.Fatal("未列出的渠道必须失败关闭")
 	}
-	user, err := svc.APIKeyAuthUser(rawKey)
+	user, err := svc.APIKeyAuthUser(context.Background(), rawKey, "channel-1")
 	if err != nil || user == nil || user.ID != "user-1" {
 		t.Fatalf("启用后应解析出用户：user=%+v err=%v", user, err)
 	}
@@ -216,9 +239,183 @@ func TestAPIKeyAuthEnabledInStorage(t *testing.T) {
 	if err := db.Model(&model.User{}).Where("id = ?", "user-1").Update("status", model.UserStatusDisabled).Error; err != nil {
 		t.Fatalf("停用账号失败：%v", err)
 	}
-	if _, err := svc.APIKeyAuthUser(rawKey); err == nil {
+	if _, err := svc.APIKeyAuthUser(context.Background(), rawKey, "channel-1"); err == nil {
 		t.Fatal("已停用账号必须被拒绝")
 	}
+}
+
+// TestAPIKeyAdminManageIssueAndRevoke 覆盖管理面三件事：签发、列出、吊销。
+// 断言：签发响应带明文而落库只有哈希；列表响应既没有明文也没有哈希；
+// 吊销后这把 Key 不再能通过鉴权；绑定渠道与频次上限在 app 层判定；审计载荷同样不带明文与哈希。
+func TestAPIKeyAdminManageIssueAndRevoke(t *testing.T) {
+	svc, db := newAPIKeyAuthTestService(t)
+	actor := &model.User{ID: "admin-1", Username: "admin-1", DisplayName: "管理员", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	if err := db.Create(actor).Error; err != nil {
+		t.Fatalf("写入管理员失败：%v", err)
+	}
+	if err := db.Create(&model.User{ID: "user-1", Username: "u1", DisplayName: "使用者", Role: model.UserRoleUser, Status: model.UserStatusActive}).Error; err != nil {
+		t.Fatalf("写入用户失败：%v", err)
+	}
+	if err := db.Create(&model.ModelChannel{ID: "channel-1", Name: "系统渠道", Scope: model.ChannelScopeSystem, Enabled: true}).Error; err != nil {
+		t.Fatalf("写入系统渠道失败：%v", err)
+	}
+
+	issued, err := svc.AdminIssueAPIKey(actor, "user-1", "回归用 Key", []string{"channel-1"}, 0)
+	if err != nil {
+		t.Fatalf("签发失败：%v", err)
+	}
+	if !strings.HasPrefix(issued.Plaintext, APIKeyPrefix) {
+		t.Fatalf("签发响应必须带明文：%+v", issued)
+	}
+	if issued.Item.ID == "" || issued.Item.UserID != "user-1" {
+		t.Fatalf("签发响应缺少元数据：%+v", issued.Item)
+	}
+	if len(issued.Item.Channels) != 1 || issued.Item.Channels[0] != "channel-1" {
+		t.Fatalf("签发响应缺少绑定渠道：%+v", issued.Item)
+	}
+
+	// 落库只有哈希。
+	var record model.SystemSetting
+	if err := db.First(&record, "key = ?", apiKeyAuthSettingKey).Error; err != nil {
+		t.Fatalf("读取配置失败：%v", err)
+	}
+	if strings.Contains(record.ValueJSON, issued.Plaintext) {
+		t.Fatalf("落库内容包含明文 Key：%s", record.ValueJSON)
+	}
+	if !strings.Contains(record.ValueJSON, APIKeyHash(issued.Plaintext)) {
+		t.Fatalf("落库内容缺少哈希：%s", record.ValueJSON)
+	}
+
+	// 列表响应既没有明文也没有哈希。
+	list, err := svc.AdminListAPIKeys(actor)
+	if err != nil {
+		t.Fatalf("列出 Key 失败：%v", err)
+	}
+	encoded, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("编码列表失败：%v", err)
+	}
+	if strings.Contains(string(encoded), issued.Plaintext) {
+		t.Fatalf("列表响应包含明文 Key：%s", encoded)
+	}
+	if strings.Contains(string(encoded), APIKeyHash(issued.Plaintext)) {
+		t.Fatalf("列表响应包含哈希：%s", encoded)
+	}
+	if len(list.Keys) != 1 || list.Keys[0].ID != issued.Item.ID || !list.Keys[0].Enabled {
+		t.Fatalf("列表内容不符合预期：%+v", list.Keys)
+	}
+
+	// 鉴权放行，且绑定之外的渠道失败关闭。
+	// 通道默认关闭：只有显式打开总开关与渠道位之后，Bearer 头才生效。
+	if err := svc.AdminSetAPIKeyAuthEnabled(actor, true); err != nil {
+		t.Fatalf("打开通道总开关失败：%v", err)
+	}
+	if err := svc.AdminSetAPIKeyChannelEnabled(actor, "channel-1", true); err != nil {
+		t.Fatalf("打开渠道开关失败：%v", err)
+	}
+	user, err := svc.APIKeyAuthUser(context.Background(), issued.Plaintext, "channel-1")
+	if err != nil || user == nil || user.ID != "user-1" {
+		t.Fatalf("绑定渠道内应解析出用户：user=%+v err=%v", user, err)
+	}
+	if _, err := svc.APIKeyAuthUser(context.Background(), issued.Plaintext, "channel-2"); err == nil {
+		t.Fatal("未绑定的渠道必须被拒绝")
+	}
+
+	// 吊销后这把 Key 不再能通过鉴权。
+	if err := svc.AdminRevokeAPIKey(actor, issued.Item.ID); err != nil {
+		t.Fatalf("吊销失败：%v", err)
+	}
+	if _, err := svc.APIKeyAuthUser(context.Background(), issued.Plaintext, "channel-1"); err == nil {
+		t.Fatal("已吊销的 Key 必须被拒绝")
+	}
+	list, err = svc.AdminListAPIKeys(actor)
+	if err != nil {
+		t.Fatalf("吊销后列出 Key 失败：%v", err)
+	}
+	if len(list.Keys) != 1 || list.Keys[0].Enabled {
+		t.Fatalf("已吊销的 Key 必须显示为不可用：%+v", list.Keys)
+	}
+	if err := svc.AdminRevokeAPIKey(actor, "key_not_exist"); err == nil {
+		t.Fatal("吊销不存在的 Key 必须报错")
+	}
+
+	// 审计载荷不带明文与哈希。
+	var audits []model.AdminAuditEvent
+	if err := db.Find(&audits).Error; err != nil {
+		t.Fatalf("读取审计失败：%v", err)
+	}
+	if len(audits) < 2 {
+		t.Fatalf("签发与吊销必须写审计：%+v", audits)
+	}
+	for _, audit := range audits {
+		if strings.Contains(audit.MetadataJSON, issued.Plaintext) || strings.Contains(audit.Summary, issued.Plaintext) {
+			t.Fatalf("审计泄漏了明文：%+v", audit)
+		}
+		if strings.Contains(audit.MetadataJSON, APIKeyHash(issued.Plaintext)) {
+			t.Fatalf("审计泄漏了哈希：%+v", audit)
+		}
+	}
+}
+
+// TestAPIKeyAdminManageEnforcesPerKeyRateLimit 断言每把 Key 的频次上限在 app 层判定，
+// 且沿用既有协调面，不另立限流器。
+func TestAPIKeyAdminManageEnforcesPerKeyRateLimit(t *testing.T) {
+	svc, db := newAPIKeyAuthTestService(t)
+	actor := &model.User{ID: "admin-1", Username: "admin-1", DisplayName: "管理员", Role: model.UserRoleAdmin, Status: model.UserStatusActive}
+	if err := db.Create(actor).Error; err != nil {
+		t.Fatalf("写入管理员失败：%v", err)
+	}
+	if err := db.Create(&model.User{ID: "user-1", Username: "u1", DisplayName: "使用者", Role: model.UserRoleUser, Status: model.UserStatusActive}).Error; err != nil {
+		t.Fatalf("写入用户失败：%v", err)
+	}
+	issued, err := svc.AdminIssueAPIKey(actor, "user-1", "限频 Key", nil, 1)
+	if err != nil {
+		t.Fatalf("签发失败：%v", err)
+	}
+	if err := svc.AdminSetAPIKeyAuthEnabled(actor, true); err != nil {
+		t.Fatalf("打开通道总开关失败：%v", err)
+	}
+	aspect := &countingRateLimitAspect{}
+	svc.SetRateLimitAspect(aspect)
+	if _, err := svc.APIKeyAuthUser(context.Background(), issued.Plaintext, "channel-1"); err != nil {
+		t.Fatalf("首次调用应放行：%v", err)
+	}
+	if _, err := svc.APIKeyAuthUser(context.Background(), issued.Plaintext, "channel-1"); err == nil {
+		t.Fatal("超过频次上限必须被拒绝")
+	}
+	if aspect.calls() != 2 {
+		t.Fatalf("频次判定必须走既有协调面：calls=%d", aspect.calls())
+	}
+}
+
+// countingRateLimitAspect 是测试用的限流切面：按 key 计数，放行到上限为止。
+type countingRateLimitAspect struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (a *countingRateLimitAspect) AllowRequest(_ context.Context, key string, limit int, _ time.Duration) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.counts == nil {
+		a.counts = map[string]int{}
+	}
+	a.counts[key]++
+	return a.counts[key] <= limit, nil
+}
+
+func (a *countingRateLimitAspect) RequestRetryAfter(context.Context, string, time.Duration) time.Duration {
+	return 0
+}
+
+func (a *countingRateLimitAspect) calls() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	total := 0
+	for _, count := range a.counts {
+		total += count
+	}
+	return total
 }
 
 // TestAPIKeyAuthUsesConstantTimeCompare 用语法树守住「常量时间比较」这条实现约束。

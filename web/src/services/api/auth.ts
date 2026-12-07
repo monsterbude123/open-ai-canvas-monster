@@ -827,3 +827,84 @@ export function updateAdminModelPricing(id: string, input: Omit<ModelPricing, "i
 export function deleteAdminModelPricing(id: string) {
     return http.delete<{ ok: boolean }>(`/admin/model-pricings/${encodeURIComponent(id)}`);
 }
+
+/** 管理台看到的渠道 API Key 元数据：只有元数据，没有明文也没有哈希。 */
+export type AdminSystemChannelApiKey = {
+    id: string;
+    label: string;
+    userId: string;
+    channels: string[];
+    enabled: boolean;
+    createdAt: string;
+    lastUsedAt?: string;
+    rateLimitPerMinute: number;
+};
+
+export type AdminSystemChannelApiKeyList = {
+    /** API Key 通道总开关；缺省关闭。 */
+    enabled: boolean;
+    /** 渠道级开关（渠道 ID → 是否开启）。 */
+    channelEnabled: Record<string, boolean>;
+    keys: AdminSystemChannelApiKey[];
+};
+
+export type AdminSystemChannelApiKeyIssued = {
+    /** 明文 Key：只在签发响应里出现一次。 */
+    key: string;
+    item: AdminSystemChannelApiKey;
+};
+
+type AdminSystemChannelApiKeyRaw = Partial<Record<keyof AdminSystemChannelApiKey, unknown>>;
+
+/**
+ * 只投影管理台需要的字段：服务端多返回的字段（例如误发的哈希或明文）不会进入界面。
+ */
+function normalizeAdminSystemChannelApiKey(raw: AdminSystemChannelApiKeyRaw | null | undefined): AdminSystemChannelApiKey {
+    const item = raw ?? {};
+    const channels = Array.isArray(item.channels) ? item.channels.filter((channel): channel is string => typeof channel === "string") : [];
+    return {
+        id: typeof item.id === "string" ? item.id : "",
+        label: typeof item.label === "string" ? item.label : "",
+        userId: typeof item.userId === "string" ? item.userId : "",
+        channels,
+        enabled: item.enabled === true,
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
+        lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : undefined,
+        rateLimitPerMinute: typeof item.rateLimitPerMinute === "number" ? item.rateLimitPerMinute : 0,
+    };
+}
+
+export async function listAdminSystemChannelApiKeys() {
+    const payload = await http.get<{ enabled?: boolean; channelEnabled?: Record<string, boolean>; keys?: AdminSystemChannelApiKeyRaw[] }>("/admin/system-channel-api-keys");
+    const channelEnabled: Record<string, boolean> = {};
+    for (const [channelId, value] of Object.entries(payload.channelEnabled ?? {})) {
+        channelEnabled[channelId] = value === true;
+    }
+    return {
+        enabled: payload.enabled === true,
+        channelEnabled,
+        keys: (payload.keys ?? []).map(normalizeAdminSystemChannelApiKey),
+    } satisfies AdminSystemChannelApiKeyList;
+}
+
+export async function issueAdminSystemChannelApiKey(input: { userId: string; label?: string; channels?: string[]; rateLimitPerMinute?: number }) {
+    const payload = await http.post<{ key?: string; item?: AdminSystemChannelApiKeyRaw }>("/admin/system-channel-api-keys", {
+        userId: input.userId,
+        label: input.label ?? "",
+        channels: input.channels ?? [],
+        rateLimitPerMinute: input.rateLimitPerMinute ?? 0,
+    });
+    return { key: typeof payload.key === "string" ? payload.key : "", item: normalizeAdminSystemChannelApiKey(payload.item) } satisfies AdminSystemChannelApiKeyIssued;
+}
+
+export function revokeAdminSystemChannelApiKey(id: string) {
+    return http.post<{ revoked: boolean }>(`/admin/system-channel-api-keys/${encodeURIComponent(id)}/revoke`, {});
+}
+
+export function setAdminSystemChannelApiKeyAuthEnabled(enabled: boolean) {
+    return http.patch<{ enabled: boolean }>("/admin/system-channel-api-keys/settings", { enabled });
+}
+
+export function setAdminSystemChannelApiKeyChannelEnabled(channelId: string, enabled: boolean) {
+    return http.patch<{ enabled: boolean }>(`/admin/system-channel-api-keys/channels/${encodeURIComponent(channelId)}`, { enabled });
+}
