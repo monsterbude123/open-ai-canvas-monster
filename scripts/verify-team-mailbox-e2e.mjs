@@ -110,8 +110,10 @@ function eventsOf(events, type) {
   return events.filter((event) => event.type === type);
 }
 
-// registeredRuntimes 从注册表源文件读出可解析的 runtime key 列表（D-16：注册表解析，
-// 不按名字分支）。读不到时返回空数组，由调用方按 blocked 处理。
+// registeredRuntimes 从注册表源文件读出可解析的 runtime 条目（D-16：注册表解析，
+// 不按名字分支）。每条同时取 key 与**入口文件**——只取 key 的话，「同一个入口换个
+// 名字登记成第二个 runtime」会被当成真切换放行（判据自己得能判这件事）。
+// 读不到时返回空数组，由调用方按 blocked 处理（fail-closed）。
 function registeredRuntimes() {
   let source = "";
   try {
@@ -124,7 +126,10 @@ function registeredRuntimes() {
   const end = source.indexOf("\n}", start);
   if (end < 0) return [];
   const block = source.slice(start, end);
-  return [...block.matchAll(/^\s*"([^"]+)"\s*:/gm)].map((match) => match[1]);
+  return [...block.matchAll(/^\s*"([^"]+)"\s*:\s*\{[^}]*?entry:\s*"([^"]+)"/gm)].map((match) => ({
+    key: match[1],
+    entry: match[2],
+  }));
 }
 
 async function pickModels() {
@@ -316,16 +321,25 @@ async function main() {
   }
   const passed = results.filter((item) => item.failures.length === 0).length;
 
-  // 「同一任务可切换 runtime」子判据：注册表只有 1 个可解析 key 时标 blocked，不冒充。
+  // 「同一任务可切换 runtime」子判据：注册表只有 1 个可解析 key 时标 blocked，不冒充；
+  // 第二个 key 必须指向**另一个入口文件**——同一入口换名字不算切换。
   const runtimes = registeredRuntimes();
-  const runtimeSwitchApplicable = runtimes.length >= 2;
-  if (!runtimeSwitchApplicable) {
+  let runtimeSwitchApplicable = runtimes.length >= 2;
+  const defaultRuntimeEntry = runtimes.find((item) => item.key === "dramagon")?.entry ?? "";
+  const alternateRuntime = runtimes.find((item) => item.key !== "dramagon");
+  if (runtimeSwitchApplicable && alternateRuntime && defaultRuntimeEntry && alternateRuntime.entry === defaultRuntimeEntry) {
+    runtimeSwitchApplicable = false;
+    console.log(
+      `S13_RUNTIME_SWITCH_BLOCKED 第二个 runtime key（${alternateRuntime.key}）与默认 runtime 指向同一入口文件` +
+        `（${alternateRuntime.entry}）；同一入口换名字不算切换，需真正不同的执行形态`,
+    );
+  } else if (!runtimeSwitchApplicable) {
     console.log(
       `S13_RUNTIME_SWITCH_BLOCKED 注册表只有 ${runtimes.length} 个可解析 runtime key（${JSON.stringify(runtimes)}）；` +
         "前置是登记第二个 key，不得用同一 runtime 换 adapter 冒充",
     );
   } else {
-    const alternate = runtimes.find((name) => name !== "dramagon") ?? runtimes[0];
+    const alternate = alternateRuntime?.key ?? runtimes[0].key;
     let switchPassed = 0;
     for (let pass = 1; pass <= PASSES; pass++) {
       const switchedRunId = await createTeamRun({ canvasId, managerModel, workerModel, runtime: alternate });

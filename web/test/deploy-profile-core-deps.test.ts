@@ -365,6 +365,29 @@ test("每条核心 → 域的边，其核心侧文件都在点名清单里（无
     assert.deepEqual(unowned, [], `有边但没有票负责的核心文件：${unowned.join("、")}`);
 });
 
+test("两把尺子的排除项同源：判据脚本与守卫对同一个域的排除项必须一致", () => {
+    // 判据脚本（scripts/verify-deploy-profile-chunks.mjs）与本守卫各维护一份域规则与排除项。
+    // 排除项会把边从计数里拿掉 —— 两边漂移就意味着「判据说没有、守卫说有」或反过来，
+    // 而没有任何检查会发现。守卫覆盖到的域，排除项必须逐字一致。
+    const scriptSource = readFileSync(join(SRC_ROOT, "..", "..", "scripts", "verify-deploy-profile-chunks.mjs"), "utf8");
+    const scriptExclusions = new Map<string, string[]>();
+    for (const match of scriptSource.matchAll(/prefix:\s*"([^"]+)"[\s\S]*?module:\s*"([^"]+)"/g)) {
+        const list = scriptExclusions.get(match[2]) ?? [];
+        list.push(match[1]);
+        scriptExclusions.set(match[2], list);
+    }
+    // 守卫的路径相对 web/src，脚本的相对仓库根 —— 统一到仓库根再比。
+    const repoRelative = (path: string) => (path.startsWith("src/") ? path : `src/${path}`);
+    for (const rule of DOMAINS) {
+        const expected = (scriptExclusions.get(rule.key) ?? []).map(repoRelative).sort();
+        assert.deepEqual(
+            rule.exclusions.map(repoRelative).sort(),
+            expected,
+            `域 ${rule.key} 的排除项与判据脚本不一致：守卫 ${JSON.stringify(rule.exclusions)} vs 脚本 ${JSON.stringify(expected)}`,
+        );
+    }
+});
+
 test("点名文件清单里的文件都还在（文件被删掉也要红）", () => {
     for (const owned of OWNED_FILES) {
         const full = join(SRC_ROOT, owned);
