@@ -13,7 +13,7 @@ import {
 } from "@/services/api/auth";
 import { useAdminContext } from "../admin-context";
 import { AdminPageFrame } from "../components/admin-shell";
-import { AdminDataTable, AdminStatusBadge, SettingsSectionCard } from "../components/admin-ui";
+import { AdminDataTable, SettingsSectionCard } from "../components/admin-ui";
 import { Switch } from "../ui/controls";
 import { AdminModal } from "../ui/overlays";
 
@@ -138,10 +138,12 @@ export default function SystemChannelApiKeyPage() {
         return channel ? channel.name || channelId : channelId;
     };
 
+    const authOn = Boolean(data?.enabled);
+
     return (
         <AdminPageFrame
             title="渠道 API Key"
-            description="为系统渠道签发调用凭据：明文只在签发时显示一次，服务端只保存哈希。通道默认关闭，未开启时 Bearer 头不生效。"
+            description="为系统渠道签发调用凭据：明文只在签发时显示一次，服务端只保存哈希。"
             actions={
                 <Space>
                     <Button icon={<RefreshCw className="size-4" />} loading={loading} onClick={() => void load()}>
@@ -154,37 +156,46 @@ export default function SystemChannelApiKeyPage() {
             }
         >
             <div className="flex flex-col gap-4">
-                <SettingsSectionCard
-                    icon={<KeyRound className="size-4" />}
-                    title="通道开关"
-                    description="总开关与渠道位都打开时，绑定该渠道的 Key 才会生效。"
-                    status={data?.enabled ? { label: "总开关已开启", color: "success" } : { label: "总开关关闭", color: "warning" }}
-                >
-                    <div className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between gap-3">
-                            <div>
-                                <Typography.Text strong>API Key 通道总开关</Typography.Text>
-                                <Typography.Text type="secondary" className="block">
-                                    关闭时任何 Bearer 凭据都不生效。
-                                </Typography.Text>
-                            </div>
-                            <Switch aria-label="API Key 通道总开关" checked={Boolean(data?.enabled)} disabled={loading} onChange={(checked) => void toggleAuth(checked)} />
-                        </div>
-                        {references.channels.map((channel) => (
-                            <div key={channel.id} className="flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                    <Typography.Text>{channel.name || channel.id}</Typography.Text>
-                                    <Typography.Text type="secondary" className="block">
-                                        {channel.id}
-                                    </Typography.Text>
+                {/* 通道开关：总开关是闸门，单独一行说清；渠道位收成紧凑清单。 */}
+                <SettingsSectionCard icon={<KeyRound className="size-4" />} title="通道开关" description="总开关与渠道位都打开时，绑定该渠道的 Key 才会生效。">
+                    <div className="flex flex-col">
+                        <div className="flex items-start justify-between gap-4 pb-3">
+                            <div className="flex min-w-0 flex-col gap-0.5">
+                                <div className="flex items-baseline gap-2">
+                                    <span className="size-1.5 shrink-0 rounded-full" style={{ background: authOn ? "var(--admin-status-success)" : "var(--admin-text-muted)" }} aria-hidden="true" />
+                                    <strong style={{ color: "var(--admin-text)" }}>API Key 通道</strong>
+                                    <span className="text-xs" style={{ color: authOn ? "var(--admin-status-success)" : "var(--admin-text-secondary)" }}>
+                                        {authOn ? "已开启" : "已关闭"}
+                                    </span>
                                 </div>
-                                <Switch aria-label={`渠道 ${channel.name || channel.id} 的 API Key 开关`} checked={Boolean(data?.channelEnabled?.[channel.id])} disabled={loading} onChange={(checked) => void toggleChannel(channel.id, checked)} />
+                                <p className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                    {authOn ? "Bearer 凭据现在会生效（仍需对应的渠道位也打开）。" : "关闭时任何 Bearer 凭据都不生效。"}
+                                </p>
                             </div>
-                        ))}
+                            <Switch aria-label="API Key 通道总开关" checked={authOn} disabled={loading} onChange={(checked) => void toggleAuth(checked)} />
+                        </div>
+                        {references.channels.length ? (
+                            <div className="flex flex-col">
+                                {references.channels.map((channel, index) => (
+                                    <div key={channel.id} className="flex items-center justify-between gap-4 py-2.5" style={index > 0 ? { borderTop: "1px solid var(--admin-divider)" } : undefined}>
+                                        <div className="flex min-w-0 flex-col gap-0.5">
+                                            <span className="truncate text-sm font-semibold" style={{ color: "var(--admin-text)" }}>
+                                                {channel.name || channel.id}
+                                            </span>
+                                            <span className="truncate font-mono text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                                {channel.id}
+                                            </span>
+                                        </div>
+                                        <Switch aria-label={`渠道 ${channel.name || channel.id} 的 API Key 开关`} checked={Boolean(data?.channelEnabled?.[channel.id])} disabled={loading} onChange={(checked) => void toggleChannel(channel.id, checked)} />
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
                     </div>
                 </SettingsSectionCard>
 
-                <SettingsSectionCard icon={<KeyRound className="size-4" />} title="已签发的 Key" description="列表只有元数据，不含明文与哈希。" status={data ? { label: `${data.keys.length} 把 Key`, color: "neutral" } : undefined}>
+                {/* Key 清单：标签是锚点（状态点 + 签发时间收在同一格），其余列压成次级信息。 */}
+                <SettingsSectionCard icon={<KeyRound className="size-4" />} title="已签发的 Key" description="列表只有元数据，不含明文与哈希。">
                     {loadError ? (
                         <Typography.Text type="danger">{loadError}</Typography.Text>
                     ) : (
@@ -195,34 +206,58 @@ export default function SystemChannelApiKeyPage() {
                                 loading,
                                 dataSource: data?.keys ?? [],
                                 pagination: false,
-                                scroll: { x: 860 },
+                                scroll: { x: 720 },
                                 columns: [
-                                    { title: "标签", dataIndex: "label", key: "label", render: (value: string) => value || "—" },
-                                    { title: "归属用户", dataIndex: "userId", key: "userId", render: (value: string) => userName(value) },
+                                    {
+                                        title: "标签",
+                                        dataIndex: "label",
+                                        key: "label",
+                                        render: (value: string, item: AdminSystemChannelApiKey) => (
+                                            <div className="flex flex-col gap-0.5 py-0.5">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="size-1.5 shrink-0 rounded-full" style={{ background: item.enabled ? "var(--admin-status-success)" : "var(--admin-text-muted)" }} aria-hidden="true" />
+                                                    <span className="font-semibold" style={{ color: "var(--admin-text)" }}>
+                                                        {value || "未命名"}
+                                                    </span>
+                                                </div>
+                                                <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                                    {item.enabled ? "可用" : "已吊销"} · 签发于 {formatTime(item.createdAt)}
+                                                </span>
+                                            </div>
+                                        ),
+                                    },
+                                    { title: "归属用户", dataIndex: "userId", key: "userId", render: (value: string) => <span style={{ color: "var(--admin-text-secondary)" }}>{userName(value)}</span> },
                                     {
                                         title: "绑定渠道",
                                         dataIndex: "channels",
                                         key: "channels",
-                                        render: (values: string[]) => (values.length ? values.map(channelName).join("、") : "跟随渠道开关"),
+                                        render: (values: string[]) => <span style={{ color: "var(--admin-text-secondary)" }}>{values.length ? values.map(channelName).join("、") : "跟随渠道开关"}</span>,
                                     },
                                     {
-                                        title: "状态",
-                                        key: "enabled",
-                                        render: (_, item) => <AdminStatusBadge label={item.enabled ? "可用" : "已吊销"} tone={item.enabled ? "success" : "neutral"} />,
+                                        title: "频次上限",
+                                        dataIndex: "rateLimitPerMinute",
+                                        key: "rateLimitPerMinute",
+                                        render: (value: number) => <span style={{ color: "var(--admin-text-secondary)" }}>{value > 0 ? `${value} 次/分钟` : "跟随账号统一限流"}</span>,
                                     },
-                                    { title: "签发时间", dataIndex: "createdAt", key: "createdAt", render: (value: string) => formatTime(value) },
-                                    { title: "最近使用", dataIndex: "lastUsedAt", key: "lastUsedAt", render: (value?: string) => formatTime(value) },
-                                    { title: "频次上限", dataIndex: "rateLimitPerMinute", key: "rateLimitPerMinute", render: (value: number) => (value > 0 ? `${value} 次/分钟` : "跟随账号统一限流") },
+                                    {
+                                        title: "最近使用",
+                                        dataIndex: "lastUsedAt",
+                                        key: "lastUsedAt",
+                                        render: (value?: string) => <span style={{ color: "var(--admin-text-muted)" }}>{formatTime(value)}</span>,
+                                    },
                                     {
                                         title: "操作",
                                         key: "actions",
+                                        align: "right",
                                         render: (_, item) =>
                                             item.enabled ? (
                                                 <Button size="small" danger onClick={() => revoke(item)}>
                                                     吊销
                                                 </Button>
                                             ) : (
-                                                <Typography.Text type="secondary">已吊销</Typography.Text>
+                                                <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                                    已吊销
+                                                </span>
                                             ),
                                     },
                                 ],

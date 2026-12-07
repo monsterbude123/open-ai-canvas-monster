@@ -6,7 +6,6 @@ import { type AgentRuntimeView } from "@/lib/agent-runtime";
 import { clearAgentRuntimeCache, getAdminAgentRuntimes, updateAdminAgentRuntime, type AgentRuntimeConfigPatch } from "@/services/api/agent-runtime";
 import { listAdminChannels } from "@/services/api/auth";
 import { AdminPageFrame } from "./components/admin-shell";
-import { AdminStatusBadge, SettingsSectionCard } from "./components/admin-ui";
 import { AgentRuntimeCard, type AgentRuntimeChannelOption } from "./components/agent-runtime-card";
 
 /**
@@ -16,6 +15,9 @@ import { AgentRuntimeCard, type AgentRuntimeChannelOption } from "./components/a
  * 每行给出可用性状态与原因、启用开关、绑定渠道、默认模型与允许模型范围。
  * 配置即时保存并回显；非法选择（模型不属于该渠道、默认模型不在允许范围内）由后端拒绝，
  * 这里把它的可读原因原样呈现，不静默改写管理员的选择。
+ *
+ * 版式：一行一件事——状态用一句话（状态词 + 原因 + 下一步）说清，
+ * 不摆一排等权重的徽章；不适用的控件不占版面；内部标识收进「技术详情」。
  */
 export default function AgentRuntimesPage() {
     const { message } = App.useApp();
@@ -84,16 +86,23 @@ export default function AgentRuntimesPage() {
             scroll
         >
             <div className="admin-settings-stack">
-                <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-xs" style={{ color: "var(--admin-text)" }}>
-                        共 {runtimes.length} 个执行 Agent
-                    </strong>
-                    <AdminStatusBadge label={`${availableCount} 个可用`} tone={availableCount > 0 ? "success" : "neutral"} />
-                    <AdminStatusBadge label={`${configuredCount} 个已配置`} tone="neutral" />
-                    <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                        改动即时保存；清单里列出的候选即使还没接入生产路径也保留可见。
-                    </span>
-                </div>
+                {/* 锚点：一句话说清清单现在是什么状态，不摆三个等权重的徽章。 */}
+                {!loading && runtimes.length > 0 ? (
+                    <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                        <span style={{ color: "var(--admin-text)" }}>
+                            共 <strong>{runtimes.length}</strong> 个执行 Agent
+                        </span>
+                        <span style={{ color: "var(--admin-text-muted)" }}>·</span>
+                        <span style={{ color: availableCount > 0 ? "var(--admin-status-success)" : "var(--admin-text-secondary)" }}>{availableCount} 个可用</span>
+                        {configuredCount < runtimes.length ? (
+                            <>
+                                <span style={{ color: "var(--admin-text-muted)" }}>·</span>
+                                <span style={{ color: "var(--admin-text-secondary)" }}>{runtimes.length - configuredCount} 个还没配</span>
+                            </>
+                        ) : null}
+                        <span style={{ color: "var(--admin-text-muted)" }}>· 改动即时保存，没接入的候选也保留可见</span>
+                    </p>
+                ) : null}
 
                 {loadError ? (
                     <div className="flex items-start gap-2 text-xs" role="alert" style={{ color: "var(--admin-status-error)" }}>
@@ -122,21 +131,25 @@ export default function AgentRuntimesPage() {
                     </section>
                 ) : null}
 
+                {/* 分组只留安静的小标题，内容本身才是主角——不再「分组卡片套实体卡片」。 */}
                 {groups.map((group) =>
                     group.runtimes.length ? (
-                        <SettingsSectionCard
-                            key={group.id}
-                            icon={group.icon}
-                            title={group.title}
-                            description={group.description}
-                            status={<AdminStatusBadge label={`${group.runtimes.filter((item) => item.status === "available").length} / ${group.runtimes.length} 可用`} tone="neutral" />}
-                        >
-                            <div className="flex flex-col gap-3">
-                                {group.runtimes.map((runtime) => (
-                                    <AgentRuntimeCard key={runtime.key} runtime={runtime} channels={channels} saving={savingKey === runtime.key} onSave={save} />
+                        <section key={group.id} className="flex flex-col gap-2">
+                            <div className="flex flex-col gap-0.5">
+                                <h2 className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--admin-text)" }}>
+                                    <span style={{ color: "var(--admin-text-muted)" }}>{group.icon}</span>
+                                    {group.title}
+                                </h2>
+                                <p className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                    {group.description}
+                                </p>
+                            </div>
+                            <div className="flex flex-col px-4" style={{ border: "1px solid var(--admin-border)", borderRadius: "var(--admin-radius-lg)", background: "var(--admin-surface)" }}>
+                                {group.runtimes.map((runtime, index) => (
+                                    <AgentRuntimeCard key={runtime.key} runtime={runtime} channels={channels} saving={savingKey === runtime.key} onSave={save} divider={index > 0} />
                                 ))}
                             </div>
-                        </SettingsSectionCard>
+                        </section>
                     ) : null,
                 )}
             </div>
