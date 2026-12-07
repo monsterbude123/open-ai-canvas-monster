@@ -17,6 +17,9 @@
 //   6) 颜色一律走 admin token，不写死色值。
 //
 // 反事实：把实现文件换回改动前，判据会同时转红（见交付说明里的复现命令）。
+// 已知脆弱性：这些是源码文本断言——重构改名（如 AgentRuntimeDetail 换名）会误红；
+// 真正的样式回归（间距、对比度）不红，那部分由真机点验 + pending-test 清单兜底。
+// 明暗双态未进本门禁（文本断言判不了对比度）：交付时须真机各看一档。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
