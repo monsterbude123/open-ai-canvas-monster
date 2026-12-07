@@ -221,7 +221,8 @@ export default function SystemChannelApiKeyPage() {
                                                     </span>
                                                 </div>
                                                 <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                                                    {item.enabled ? "可用" : "已吊销"} · 签发于 {formatTime(item.createdAt)}
+                                                    {item.enabled ? "可用" : "已吊销"}
+                                                    {item.createdAt ? ` · 签发于 ${formatTime(item.createdAt)}` : ""}
                                                 </span>
                                             </div>
                                         ),
