@@ -87,6 +87,9 @@ const DOMAINS: DomainRule[] = [
 
 /** 本票点名的核心文件：逐个断言，缺一个文件都要红。 */
 const OWNED_FILES = [
+    // 路由表 gate 站点：按档位常量条件展开域页面（被关域整条省略 key）。
+    // 它是「核心引用域」的合法形态，但必须被点名——无主边即红的检测靠清单完整。
+    "lib/workspace-route-modules.ts",
     "components/canvas/canvas-cloud-agent-panel.tsx",
     "components/canvas/canvas-drama-adopt-modal.tsx",
     "components/canvas/canvas-drama-sidebar.tsx",
@@ -351,6 +354,15 @@ test("被关域的动态 import 站点都带档位常量", () => {
     for (const edge of edges.filter((item) => item.dynamic)) {
         assert.ok(edge.gateSite, `${edge.core} 里的动态 import ${edge.target} 没有 ${edge.domain} 档位常量`);
     }
+});
+
+test("每条核心 → 域的边，其核心侧文件都在点名清单里（无主边即红）", () => {
+    // 票据所有权以「判据输出的边」为准，不是以票面清单为准：边的核心侧文件若不在点名清单里，
+    // 说明这条边没有主人——那一组永远清不到 0，而票面检查全绿。
+    // 点名清单的语义 = 「引用过域的核心文件全集」，不只包含被某张票改过的那些。
+    const owned = new Set(OWNED_FILES);
+    const unowned = [...new Set(edges.map((edge) => edge.core))].filter((core) => !owned.has(core)).sort();
+    assert.deepEqual(unowned, [], `有边但没有票负责的核心文件：${unowned.join("、")}`);
 });
 
 test("点名文件清单里的文件都还在（文件被删掉也要红）", () => {
