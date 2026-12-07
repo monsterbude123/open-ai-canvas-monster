@@ -16,8 +16,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import { featureRowLink } from "../src/pages/admin/components/feature-availability-panel.tsx";
+
 const ROUTER_SRC = fileURLToPath(new URL("../src/router.tsx", import.meta.url));
 const ADMIN_SHELL_SRC = fileURLToPath(new URL("../src/pages/admin/components/admin-shell.tsx", import.meta.url));
+const FEATURE_PANEL_SRC = fileURLToPath(new URL("../src/pages/admin/components/feature-availability-panel.tsx", import.meta.url));
 const DEPLOY_MODULES_SRC = fileURLToPath(new URL("../src/lib/deploy-modules.generated.ts", import.meta.url));
 
 type GatedRoute = { module: string; relativePath: string; adminPath: string };
@@ -111,4 +114,33 @@ test("关档域的管理台页面（电商 / 工作台）必须声明档位闸",
     assert.equal(byPath.get("/admin/ecommerce/agent")?.requireModule, "ecommerce");
     assert.equal(byPath.get("/admin/ecommerce/library")?.requireModule, "ecommerce");
     assert.equal(byPath.get("/admin/workbench-tools")?.requireModule, "workbench");
+});
+
+test("功能开放卡片：本档位未装载的域不给配置链接（那是死链）", () => {
+    // 目标页面随档位闸一起不在产物里，给链接点进去只剩「页面不存在」。
+    const row = { key: "ecommerceEnabled", title: "电商 Agent", location: "侧栏", description: "", icon: null, module: "ecommerce", link: { to: "/admin/ecommerce/agent", label: "电商 Agent 配置" } };
+    assert.equal(featureRowLink(row as never, "notLoaded"), null, "未装载的域仍然给了配置链接");
+    assert.notEqual(featureRowLink(row as never, "on"), null, "已装载的域反而没有配置链接");
+});
+
+test("功能开放卡片里声明的链接目标必须由它所属域的档位闸路由提供", () => {
+    const source = readFileSync(FEATURE_PANEL_SRC, "utf8");
+    const gated = gatedAdminRoutes();
+    const links = [...source.matchAll(/link:\s*\{\s*to:\s*"([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(links.length > 0, "没解析出任何功能卡片链接，判据本身失效");
+    const dangling: string[] = [];
+    for (const match of source.matchAll(/link:\s*\{\s*to:\s*"([^"]+)"/g)) {
+        const link = match[1];
+        const owner = gated.find((route) => route.adminPath === link);
+        if (!owner) {
+            dangling.push(`${link} 不在任何档位闸路由里（若是常驻页面请从本判据里排除）`);
+            continue;
+        }
+        // 卡片上这一行的 module 声明就在 link 之前，取同一段窗口比对。
+        const window = source.slice(Math.max(0, match.index - 600), match.index + 200);
+        if (!window.includes(`module: "${owner.module}"`)) {
+            dangling.push(`${link} 由 ${owner.module} 档位闸提供，卡片上却没写 module: "${owner.module}"`);
+        }
+    }
+    assert.deepEqual(dangling, [], `\n${dangling.join("\n")}`);
 });

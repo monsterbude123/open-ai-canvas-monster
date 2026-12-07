@@ -30,7 +30,7 @@ type FeatureKey =
 /** 跨分组的依赖：开关本身可以打开，但缺少这一项时功能只部分可用。 */
 type FeatureRequirement = { key: FeatureKey; effect: string };
 
-type FeatureRow = {
+export type FeatureRow = {
     key: FeatureKey;
     title: string;
     /** 前台用户在哪里看到它，让管理员把开关和真实入口对上。 */
@@ -206,7 +206,23 @@ const allFeatureRows = featureGroups.flatMap((group) => group.rows.flatMap((row)
 const featureByKey = new Map(allFeatureRows.map((item) => [item.key, item]));
 const parentByKey = new Map(allFeatureRows.flatMap((row) => (row.children || []).map((child) => [child.key, row.key] as const)));
 
-type RowState = "on" | "off" | "partial" | "blocked" | "notLoaded";
+export type RowState = "on" | "off" | "partial" | "blocked" | "notLoaded";
+
+/**
+ * 功能卡片里的「配置」链接：只在目标页面真的装载时才给。
+ *
+ * 本档位未装载的域，它的配置页连同路由一起不在产物里（路由表里被档位常量保护），
+ * 这时给链接就是死链——点进去落到「页面不存在」。
+ */
+export function featureRowLink(row: FeatureRow, state: RowState) {
+    if (!row.link || state === "notLoaded") return null;
+    return (
+        <Link to={row.link.to} className="afp-link">
+            {row.link.label}
+            <ArrowUpRight className="size-3" aria-hidden="true" />
+        </Link>
+    );
+}
 
 function rowState(features: FeatureAvailability, row: FeatureRow): RowState {
     // 本档位没装载的域不是运行期开关：管理员改不动，也不该显示成「已开放」。
@@ -466,12 +482,7 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
                     </div>
                     <p>
                         {row.description}
-                        {row.link ? (
-                            <Link to={row.link.to} className="afp-link">
-                                {row.link.label}
-                                <ArrowUpRight className="size-3" aria-hidden="true" />
-                            </Link>
-                        ) : null}
+                        {featureRowLink(row, state)}
                     </p>
                     {state === "notLoaded" ? (
                         <p className="afp-row-warning">
