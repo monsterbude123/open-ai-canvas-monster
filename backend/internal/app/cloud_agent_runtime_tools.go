@@ -738,6 +738,8 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 				cloudAgentRecordToolResult(current, state, call, result, nil)
 				skipRemainingCloudAgentCalls(run.ID, state)
 				current.Status = "completed"
+				// 提问收尾也是一条终态路径：结论以事件写回，形态与完成 / 失败两处一致。
+				s.cloudAgentRecordVerdict(run.ID, state, true, "")
 				return cloudAgentSave(current, state)
 			}
 			// The server-side round limit turns further questions into a normal

@@ -82,7 +82,14 @@ func (s *Service) buildEnhancedPiRequest(ctx context.Context, params EnhancedPiR
 		if err != nil {
 			return cloudAgentPiProcessRequest{}, err
 		}
-		runtimeName, agentName, modelOverride, workspaceName = resolved.Runtime, resolved.Agent, resolved.Model, resolved.Workspace
+		// 解析结果以操作台的路由判定为准（console.Route）：注册表解析 runtime、
+		// adapter / model 归一化与工作空间白名单校验都在那一层，宿主不再自己解析一遍。
+		// ResolveRunConfig 仍负责团队成员校验——它判的是成员清单，不是路由。
+		route, err := s.agentConsoleFacade().Route(resolved)
+		if err != nil {
+			return cloudAgentPiProcessRequest{}, err
+		}
+		runtimeName, agentName, modelOverride, workspaceName = route.Runtime, route.Adapter, route.Model, route.Workspace
 	}
 
 	// 选 DSH 执行体时装配它的运行期事实（非敏感）。事实齐备才拉起：DSH 的模型流量

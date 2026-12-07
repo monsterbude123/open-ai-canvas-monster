@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"yingce/backend/internal/agent/tool"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
@@ -263,5 +264,283 @@ func TestCloudAgentPolicyVerdictAssemblerConsumedByRequestBuild(t *testing.T) {
 	params.Prompt = "   "
 	if _, err := s.buildEnhancedPiRequest(context.Background(), params); err == nil {
 		t.Fatal("缺提示词的装配必须失败，不得静默降级成空上下文")
+	}
+}
+
+// policyVerdictStates 读出 run 事件流里的验收结论（三态取值），按写入顺序。
+func policyVerdictStates(t *testing.T, s *Service, userID, runID string) []string {
+	t.Helper()
+	states := make([]string, 0, 2)
+	for _, event := range policyVerdictEvents(t, s, userID, runID) {
+		if event.Type != "verdict" {
+			continue
+		}
+		state, _ := event.Payload["verdict"].(string)
+		states = append(states, state)
+	}
+	return states
+}
+
+// TestCloudAgentPolicyVerdictCoversEveryFinalizationPath 表驱动守住「每条收尾路径都有
+// 验收结论」：逐条触发收尾路径，断言事件流里有 verdict 事件，且三态取值符合该路径的
+// 语义（成功收尾 accepted，失败收尾 rejected）。
+//
+// 判据是行为性的（真跑收尾路径再读事件流），不是源码扫描：把某条路径的接线删掉，
+// 对应行会红。表里的路径与 .planning/02-08-SUMMARY.md 的收尾路径清单一一对应。
+func TestCloudAgentPolicyVerdictCoversEveryFinalizationPath(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		wantVerdict string
+		trigger     func(t *testing.T) (*Service, string)
+	}{
+		{
+			name:        "完成终态",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				if err := s.completeCloudAgentPiRun("user", runID); err != nil {
+					t.Fatalf("收尾失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "失败终态",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				s.failPiRunner(runID, "user", errors.New("上游 500"))
+				return s, runID
+			},
+		},
+		{
+			name:        "必需动作未完成",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				s.disablePiRuntime = true
+				runID := policyNewRunningRun(t, s, func(state *cloudAgentRuntime) {
+					state.Request.PermissionMode = "auto"
+					state.Request.ActionContract = cloudAgentActionContract{RequiredTool: tool.DramaProjectCreate, Label: "创建短剧作品"}
+				})
+				// 第一次收尾只催办，第二次才判失败。
+				if err := s.completeCloudAgentPiRun("user", runID); err != nil {
+					t.Fatalf("收尾失败：%v", err)
+				}
+				policyMutateState(t, s, "user", runID, func(state *cloudAgentRuntime) {
+					state.PiResumePrompt = ""
+					state.RequiredActionNudged = true
+				})
+				if err := s.completeCloudAgentPiRun("user", runID); err != nil {
+					t.Fatalf("收尾失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "最终回答后插话续步",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, db, root := interjectionPiRoot(t)
+				run, state := agentInterjectionState(t, s, root.ID)
+				run.Status = "running"
+				state.Request.Budget.MaxSteps = 1
+				state.Step = 1
+				state.PiAssistantResponses = 1
+				state.Canonical.Messages = []map[string]any{
+					{"role": "user", "content": "分析剧情"},
+					{"role": "assistant", "content": "好的"},
+				}
+				interjectionSaveState(t, s, db, run, &state)
+				s.settleCloudAgentPiFinalAnswer("user", root.ID)
+				return s, root.ID
+			},
+		},
+		{
+			name:        "ask_user 提问收尾",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, func(state *cloudAgentRuntime) {
+					call := cloudAgentCall{ID: "ask-1"}
+					call.Function.Name = "ask_user"
+					call.Function.Arguments = `{"question":"用哪个模型？","options":[{"label":"A"},{"label":"B"}]}`
+					state.Calls = []cloudAgentCall{call}
+					state.CallIndex = 0
+				})
+				run, err := s.repo.CloudAgent("user", runID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				state, err := cloudAgentDecode(run)
+				if err != nil {
+					t.Fatalf("解码运行状态失败：%v", err)
+				}
+				if err := s.advanceCloudAgentTool(run, &state); err != nil {
+					t.Fatalf("推进工具调用失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "压缩收尾（本轮被压成完成）",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _, root := reliableAgentRoot(t)
+				run, state := decodeCloudAgentCompactionState(t, s, root.ID)
+				state.Canonical.Messages = []map[string]any{{"role": "user", "content": "继续"}, {"role": "assistant", "content": "好的"}}
+				state.ContextCompaction = &cloudAgentContextCompaction{Status: "requested", TurnCount: 2}
+				state.ActiveTaskID = ""
+				run = saveCloudAgentCompactionState(t, s, run, &state)
+				run, state = decodeCloudAgentCompactionState(t, s, run.ID)
+				if err := s.persistCloudAgentContextCheckpoint(run, &state, cloudAgentFallbackCheckpoint(&state), "manual", ""); err != nil {
+					t.Fatalf("落压缩检查点失败：%v", err)
+				}
+				return s, root.ID
+			},
+		},
+		{
+			name:        "压缩中断保底收尾",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, db, root := reliableAgentRoot(t)
+				run, state := decodeCloudAgentCompactionState(t, s, root.ID)
+				state.Canonical.Messages = []map[string]any{{"role": "user", "content": "继续"}, {"role": "assistant", "content": "好的"}}
+				state.ContextCompaction = &cloudAgentContextCompaction{Status: "requested", Resume: true, TurnCount: 2}
+				state.ActiveTaskID = ""
+				run = saveCloudAgentCompactionState(t, s, run, &state)
+				if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", root.ID).Update("status", "failed").Error; err != nil {
+					t.Fatal(err)
+				}
+				run, state = decodeCloudAgentCompactionState(t, s, run.ID)
+				if err := s.finalizeCloudAgentInterruptedCompaction(run, &state, "本轮在压缩期间结束，已使用服务端保底检查点"); err != nil {
+					t.Fatalf("压缩中断收尾失败：%v", err)
+				}
+				return s, root.ID
+			},
+		},
+		{
+			name:        "共享失败收尾",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				run, err := s.repo.CloudAgent("user", runID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				state, err := cloudAgentDecode(run)
+				if err != nil {
+					t.Fatalf("解码运行状态失败：%v", err)
+				}
+				if err := s.failCloudAgent(run, &state, "达到模型调用上限，本轮已停止"); err != nil {
+					t.Fatalf("失败收尾失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "页面观察超时",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _, _, _ := creationTestService(t)
+				root, err := s.CreateCloudAgentRun("user", cloudAgentDramaPageRequest(&CloudAgentPageContext{Kind: "workspace", PageID: "home"}, "page-observation-timeout", "auto"), "")
+				if err != nil {
+					t.Fatalf("创建 run 失败：%v", err)
+				}
+				run, err := s.repo.CloudAgent("user", root.ID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				call := cloudAgentStoryboardCall(t, tool.WorkspaceControl, "timeout-call", map[string]any{"action": "inspect"})
+				state, err := cloudAgentDecode(run)
+				if err != nil {
+					t.Fatalf("解码运行状态失败：%v", err)
+				}
+				state.Canonical.Messages = []map[string]any{
+					{"role": "assistant", "tool_calls": []map[string]any{{"id": call.ID, "function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}}}},
+					{"role": "tool", "tool_call_id": call.ID, "content": `{"status":"requested","control":{"action":"inspect"}}`},
+				}
+				state.PendingPageObservation = &cloudAgentPageObservation{CallID: call.ID, Tool: tool.WorkspaceControl, RequestedAt: time.Now().Add(-cloudAgentPageObservationTimeout - time.Second)}
+				if err := s.repo.MutateCloudAgent("user", root.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+					current.Status = "waiting_user"
+					return cloudAgentSave(current, &state)
+				}); err != nil {
+					t.Fatalf("摆进等待回执状态失败：%v", err)
+				}
+				run, err = s.repo.CloudAgent("user", root.ID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				state, err = cloudAgentDecode(run)
+				if err != nil {
+					t.Fatalf("解码运行状态失败：%v", err)
+				}
+				if err := s.expireCloudAgentPageObservation(run, &state); err != nil {
+					t.Fatalf("页面观察超时收尾失败：%v", err)
+				}
+				return s, root.ID
+			},
+		},
+		{
+			name:        "媒体失败收尾",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _, args := agentMediaFixture(t)
+				run, state := agentMediaRun(t, s, args, "request_approval")
+				state.Calls, state.CallIndex = []cloudAgentCall{agentMediaCall(args)}, 0
+				if err := s.cloudAgentMediaError(run, &state, "admission", false, false, errors.New("上游拒绝")); err != nil {
+					t.Fatalf("媒体失败收尾失败：%v", err)
+				}
+				return s, run.ID
+			},
+		},
+		{
+			name:        "用户取消收尾",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _, args := agentMediaFixture(t)
+				s.closeApprovedCloudAgentMediaWaiters()
+				run, _ := agentMediaRun(t, s, args, "request_approval")
+				if err := s.CancelCloudAgent(context.Background(), "user", run.ID); err != nil {
+					t.Fatalf("取消失败：%v", err)
+				}
+				return s, run.ID
+			},
+		},
+		{
+			name:        "调度完成收尾",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, db, root := reliableAgentRoot(t)
+				run, state := decodeCloudAgentCompactionState(t, s, root.ID)
+				task := model.Task{ID: "task-done", UserID: "user", ProjectID: state.Request.CanvasID, Operation: cloudAgentOperation, Status: model.TaskStatusSucceeded, ResultJSON: `{"text":"好的"}`}
+				if err := db.Create(&task).Error; err != nil {
+					t.Fatal(err)
+				}
+				state.ActiveTaskID = task.ID
+				state.TaskIDs = []string{task.ID}
+				state.Step = 1
+				run = saveCloudAgentCompactionState(t, s, run, &state)
+				if err := s.advanceCloudAgent(run); err != nil {
+					t.Fatalf("推进失败：%v", err)
+				}
+				return s, root.ID
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			s, runID := testCase.trigger(t)
+			states := policyVerdictStates(t, s, "user", runID)
+			if len(states) == 0 {
+				t.Fatalf("收尾路径 %q 没有写 verdict 事件", testCase.name)
+			}
+			last := states[len(states)-1]
+			if last != testCase.wantVerdict {
+				t.Fatalf("收尾路径 %q 的 verdict = %q，want %q（全部结论：%+v）", testCase.name, last, testCase.wantVerdict, states)
+			}
+		})
 	}
 }

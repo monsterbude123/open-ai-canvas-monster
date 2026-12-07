@@ -2,8 +2,11 @@ package console
 
 import (
 	"errors"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"yingce/backend/internal/agent/dramagon"
@@ -165,6 +168,72 @@ func TestConsoleWorkspaceRejectsSymlink(t *testing.T) {
 	console := New(Options{WorkspaceRoots: []string{root}})
 	if _, err := console.Workspace("linked"); err == nil {
 		t.Fatal("符号链接不得作为工作空间交出去")
+	}
+}
+
+// TestConsolePackageDoesNotImportAppOrService 断言操作台层不依赖宿主业务层：包内任何
+// .go 文件都不得 import internal/app 或 internal/service。依赖方向只能是 app → console；
+// 反向依赖会成环，也让「策略层与操作台各自独立、类型由宿主在装配点对上」的边界失效。
+//
+// 用 go/parser 解析 import 而不是扫源码文本：测试文件里出现的路径字面量不是 import。
+func TestConsolePackageDoesNotImportAppOrService(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("读取包目录失败：%v", err)
+	}
+	fset := token.NewFileSet()
+	checked := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, filepath.Join(".", name), nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("解析 %s 失败：%v", name, err)
+		}
+		checked++
+		for _, imported := range parsed.Imports {
+			switch imported.Path.Value {
+			case `"yingce/backend/internal/app"`, `"yingce/backend/internal/service"`:
+				t.Fatalf("%s 反向依赖宿主业务层：%s", name, imported.Path.Value)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("包里没有可检查的 .go 文件，反向依赖断言形同虚设")
+	}
+}
+
+// TestConsoleWorkspaceResolvesWithoutCreatingDirectory 断言工作空间入口的降级：只解析
+// 不建目录。建目录等于给宿主开一个任意路径写入面，目录由 runtime 的 run-directory
+// 机制在自己的临时目录里创建。
+func TestConsoleWorkspaceResolvesWithoutCreatingDirectory(t *testing.T) {
+	root := t.TempDir()
+	console := New(Options{WorkspaceRoots: []string{root}})
+	dir, err := console.Workspace("wt-fresh")
+	if err != nil {
+		t.Fatalf("白名单根下的相对标识必须可解析：%v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("工作空间入口不得建目录：%s（stat err = %v）", dir, err)
+	}
+}
+
+// TestConsoleLimitsDefaultToUnlimited 断言装配面的默认预算上限是不限制（零值），与
+// policy.Budget 的口径一致：宿主不显式给上限时，账本不替宿主做超限判定。
+func TestConsoleLimitsDefaultToUnlimited(t *testing.T) {
+	console := New(Options{WorkspaceRoots: []string{t.TempDir()}})
+	if limits := console.Limits(); limits != (Limits{}) {
+		t.Fatalf("装配面默认预算上限 = %+v，want 零值（不限制）", limits)
+	}
+	budget, err := console.NewBudget()
+	if err != nil {
+		t.Fatalf("按默认上限开账本失败：%v", err)
+	}
+	decision, err := budget.Charge(Usage{ContextTokens: 1 << 40, OutputTokens: 1 << 40, ToolCalls: 1 << 20})
+	if err != nil || !decision.Allowed || budget.Exhausted() {
+		t.Fatalf("默认上限的账本必须不限制：%+v (%v)", decision, err)
 	}
 }
 

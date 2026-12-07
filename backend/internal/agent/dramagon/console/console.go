@@ -13,12 +13,25 @@
 // 本包不得 import internal/app / internal/service（架构门禁），也不 import policy——
 // 策略层与操作台各自独立，两边的类型由宿主在装配点对上。
 //
-// 生产消费现状（G-01-13 收口）：run 准入（app 的 admitCloudAgentRun）经本装配面取预算
-// 判定（AdmitBudget）与路由判定（RouteRun），判定算术分别由 budget.go / routing.go 承载。
+// 生产消费现状（G-01-13 收口 + S6-a）：
+//   - run 准入（app 的 admitCloudAgentRun）经本装配面取预算判定（AdmitBudget）与路由
+//     判定（RouteRun），判定算术分别由 budget.go / routing.go 承载；
+//   - 任务级执行配置解析（app 的 buildEnhancedPiRequest）经 Route 取路由结果，宿主
+//     不再自己解析一遍 runtime / adapter / model / workspace；
+//   - run 的用量记账经 NewBudget 开账本，在宿主的既有计量点记用量（计量口径仍在宿主，
+//     本层只承载算术与超限判定）；
+//   - 团队编排（app 的 runCloudAgentTeamSession）经 Mailbox / Team 装配，成员之间仍
+//     只经 mailbox 协作、不直连。
+//
 // 进程治理入口（Process / dramagon.Supervisor）刻意不接生产 spawn 路径：run 执行走 pi
 // bridge 的既有 StartBridge 契约（app/cloud_agent_pi_bridge.go），把 Supervisor 换上去是
-// 执行体结构变更不是接线——显式 deferred 到 phase 2（REQ-17「console 生产消费」，由
-// .planning/02-08-PLAN.md 的 S6-a 承接），不在 G-01-13 收口票里硬造。
+// 执行体结构变更不是接线——显式 deferred 到后续票（REQ-17「console 生产消费」的
+// Supervisor 段），不在本票硬造。
+//
+// 工作空间降级（S6-a）：本包的 Workspace 只解析与校验，不建目录。建目录等于给宿主开
+// 一个任意路径写入面（白名单根下的名字仍可能被抢先占用），目录由 runtime 的
+// run-directory 机制在自己的临时目录里创建；宿主侧需要落盘目录时由后续票显式引入，
+// 并同步更新 docs/content/docs/backend/agent-runtime.mdx。
 package console
 
 import (
@@ -86,7 +99,11 @@ func (c *Console) Process(config dramagon.Config) (*dramagon.Supervisor, error) 
 // Workspace 是工作空间入口：把标识解析成白名单根下的绝对路径。
 //
 // 白名单与逃逸判定复用 task_config.go 的既有实现（dramagon.RunConfig.Validate），
-// 本层不另写一套。目录本身由 runtime 的 run-directory 机制创建，本入口只解析与校验。
+// 本层不另写一套。
+//
+// 降级（S6-a）：本入口只解析不建目录。目录本身由 runtime 的 run-directory 机制创建，
+// 本层不碰宿主文件系统——建目录等于给宿主开一个任意路径写入面。调用方拿到的路径可能
+// 尚不存在，这是有意的：谁创建、创建在哪，由运行时的目录机制决定。
 func (c *Console) Workspace(name string) (string, error) {
 	if len(c.roots) == 0 {
 		return "", ErrNoWorkspaceRoots

@@ -140,9 +140,11 @@ func (s *Service) runCloudAgentTeamSession(ctx context.Context, userID, runID st
 	// 进程重启后的恢复会重新进入这里：已执行过的成员按幂等键复用既有 run（不重新起执行，
 	// 因此不重复计费），未完成的成员继续等既有 run 收敛——续跑，不是「再跑一遍」。
 
-	mailbox := dramagon.NewMailbox()
+	// mailbox 与 team 经操作台装配面取得：成员协作的入口只有这一处（成员之间不直连）。
+	op := s.agentConsoleFacade()
+	mailbox := op.Mailbox()
 	defer mailbox.Close()
-	team, err := dramagon.NewTeam(mailbox, members...)
+	team, err := op.Team(mailbox, members...)
 	if err != nil {
 		s.failCloudAgentTeamRun(userID, runID, "团队创建失败："+cloudAgentTeamErrorText(err))
 		return err

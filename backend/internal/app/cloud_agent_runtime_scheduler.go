@@ -322,6 +322,7 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 				text, reason := cloudAgentModelFailure(task)
 				current.FailureMessage = truncateRunes(text, 1000)
 				cloudAgentDropInterjections(run.ID, "本轮已结束："+truncateRunes(text, 120), &state)
+				s.cloudAgentRecordVerdict(run.ID, &state, false, text)
 				state.event(run.ID, "run_failed", map[string]any{"text": text, "reason": reason, "taskId": task.ID})
 				return cloudAgentSave(current, &state)
 			}
@@ -389,10 +390,13 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 				if requiredTool != "" && !requiredToolUnavailable && !cloudAgentActionContractSatisfied(&state) {
 					current.Status = "failed"
 					current.FailureMessage = "用户要求的实际操作尚未完成，Agent 未获得真实成功回执"
+					s.cloudAgentRecordVerdict(run.ID, &state, false, current.FailureMessage)
 					state.event(run.ID, "run_failed", map[string]any{"text": current.FailureMessage, "reason": "required_action_not_completed"})
 					return cloudAgentSave(current, &state)
 				}
 				current.Status = "completed"
+				// 收尾路径同样过 policy：结论以事件写回，形态与完成 / 失败两处一致。
+				s.cloudAgentRecordVerdict(run.ID, &state, true, "")
 			}
 			return cloudAgentSave(current, &state)
 		})
@@ -470,7 +474,15 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 	if requested, err := s.cloudAgentRequestCompaction(run, &state, contextBudget, tokens); err != nil || requested {
 		return err
 	}
-	if tokens > contextBudget.InputBudgetTokens {
+	// 上下文投影 token 数的记账与判超经操作台的预算账本（console.Budget）：上限沿用 app
+	// 既有预算面（上下文窗口 − 输出 − 开销），口径不另造。超限的终局语义不变——仍走既有
+	// 的预算终局路径收尾。
+	ledger, ledgerErr := console.NewBudget(console.Limits{MaxContextTokens: int64(contextBudget.InputBudgetTokens)})
+	if ledgerErr != nil {
+		return s.failCloudAgent(run, &state, cloudAgentContextBudgetMessage(contextBudget))
+	}
+	decision, chargeErr := ledger.Charge(console.Usage{ContextTokens: int64(tokens)})
+	if chargeErr == nil && decision.Terminal && decision.Dimension == console.DimensionContext {
 		return s.failCloudAgent(run, &state, cloudAgentContextBudgetMessage(contextBudget))
 	}
 	if softReadGuard {
@@ -634,6 +646,9 @@ func (s *Service) failCloudAgent(run *model.CloudAgentExecution, state *cloudAge
 		current.Status = "failed"
 		current.FailureMessage = truncateRunes(message, 1000)
 		cloudAgentDropInterjections(run.ID, "本轮已结束："+truncateRunes(message, 120), state)
+		// 共享的失败收尾：结论以事件写回，形态与完成 / 失败两处一致。各调用点（预算耗尽、
+		// 工具状态无效、上下文判死、参考图取失败…）都经这里，不再各写各的终态。
+		s.cloudAgentRecordVerdict(run.ID, state, false, message)
 		state.event(run.ID, "run_failed", map[string]any{"text": message})
 		return cloudAgentSave(current, state)
 	})

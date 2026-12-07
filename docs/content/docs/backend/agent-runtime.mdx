@@ -49,6 +49,23 @@ graph TD
 | console | 进程治理、工作空间、并发、路由、预算、团队编排 | 不做业务判断；不绕过策略层的验收 |
 | policy | 上下文装配、验收、恢复 | 只规划不执行 |
 
+## 操作台的宿主接线
+
+console 层是宿主与运行时之间的治理面，各职责在宿主侧的真实调用点：
+
+| 职责 | 宿主调用点 | 说明 |
+| --- | --- | --- |
+| 路由 | 任务级执行配置解析（`buildEnhancedPiRequest`） | runtime / adapter / model / workspace 的解析结果以 `console.Route` 为准，宿主不再自己解析一遍 |
+| 预算 | run 准入的预算归一化、运行期的用量记账 | 准入走 `AdmitBudget`；运行期按宿主的既有计量点开账本（`console.Budget`），计量口径仍在宿主，console 只承载算术与超限判定 |
+| 团队编排 | 团队模式会话（`runCloudAgentTeamSession`） | mailbox 与 team 经装配面取得，成员之间仍只经 mailbox 协作、不直连 |
+| 进程治理 | 暂不接生产 spawn 路径 | run 执行走 pi bridge 的既有契约，把 `Supervisor` 换上去是执行体结构变更，显式留给后续票 |
+
+### 已知降级
+
+- **工作空间只解析不建目录**：`console.Workspace` 只做白名单根校验与路径解析，不在宿主文件系统上创建目录。
+  建目录等于给宿主开一个任意路径写入面，目录由 runtime 的 run-directory 机制在自己的临时目录里创建。
+  宿主侧需要落盘工作目录时，由后续票显式引入并同步本页。
+
 ## 契约层
 
 契约层是宿主自己的形状，不是任何运行时的原生 API 投影。它定义：
