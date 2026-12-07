@@ -181,7 +181,10 @@ test("管理页把不可用原因原样呈现：条目不隐藏、原因不吞�
     // 行为断言（比源码断言更强）：后端给的原因原样到达状态句，只去掉与状态词重复的前缀。
     const state = runtimeState(runtime({ status: "cli_missing", reason: "claude-code 未安装：PATH 上找不到该命令" }));
     assert.equal(state.label, "CLI 未安装");
-    assert.ok(state.blockers.some((item) => item.includes("PATH 上找不到该命令")), "后端给的权威原因必须原样呈现");
+    assert.ok(
+        state.blockers.some((item) => item.includes("PATH 上找不到该命令")),
+        "后端给的权威原因必须原样呈现",
+    );
     assert.ok(state.next.length > 0, "要告诉管理员下一步该做什么");
     const ready = runtimeState(runtime({ reason: "配置齐备，可以执行" }));
     assert.equal(ready.blockers.length, 0, "可用时不要再重复一遍「可以执行」");
