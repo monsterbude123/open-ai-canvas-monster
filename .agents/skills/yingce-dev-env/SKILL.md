@@ -60,6 +60,21 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
   `MSYS_NO_PATHCONV=1 docker exec yingce-dev bash -lc 'cd /workspaces/open-ai-canvas/backend && go test ./...'`
 - 宿主机上判断回归 → **失败集合差分**（口径见全局 pyramid-orchestration 与本技能「多票并行」节）。
 
+## 真机点验前先钉住「用户看的是哪个实例」（2026-12-08 实测）
+
+本机同时跑两套：`yingce-dev`（发布 3000/8080）与 `yingce-personal`（发布 3001/8081，personal 档位产物）。
+浏览器访问 3001 = 打 `yingce-personal`；**改错实例 = 查一个不存在的 bug**（定位三步与本轮故事见 references 实例 9）。
+
+- **探测发生在后端进程所在的环境**：宿主 PATH 上的 CLI，后端跑在容器里就探测不到——「未安装」是那个实例的事实，不是代码的事实。
+- **同一份数据目录不要两个后端同时开**：二进制会抢同一个 SQLite 文件。
+
+## 回归还是噪音：用同一台机器跑旧提交对拍（2026-12-08 实测）
+
+门禁偶发红，先判「是不是我引入的」再谈修：同一台宿主、`git worktree add /tmp/yingce-prev <改动前 sha>`
++ 软链 node_modules，跑改动前那个提交。**在容器里跑对拍**（本机宿主的 `ln` 不建真链接，是复制）。
+对拍只跑单个测试文件、比的是红/红，检出行尾不影响运行时——**豁免「门禁必须 LF 检出」的要求**（无需重建 LF 克隆）。
+判据与完整命令见 references 实例 10；本轮疑似回归用例在**改动前**同样超时 → 宿主速度问题，不是回归。
+
 ## 容器内进程管理两坑（实测）
 
 - **`pkill -f <串>` 会自匹配杀掉自己所在的 bash**（命令行里含该串）——用字符类规避：
@@ -90,38 +105,22 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 - 克隆自本地仓库时 `origin/main` 可能不存在，脚本按「相对 `origin/main` 的改动」挑检查 → 补一条
   `git update-ref refs/remotes/origin/main <合并基 sha>`，否则它拿不到基准。
 
-噪音先分类再判定（**分类法见全局 `evidence-before-claim` 技能**）：
-
-| 类别 | 影策实例 | 判法 |
-| --- | --- | --- |
-| 行尾噪音 | `backend:gofmt` 列全仓（实测 1857/1914）、`web:format` 报改动面文件 | LF 检出复跑；**根因已修**：`.gitattributes` 加 `*.go text eol=lf`（只改检出策略、不改索引；新克隆实测 CR=0）。已有工作树仍是 CRLF；`git checkout-index -f` 不会改写它，要立刻生效得按路径把行尾换成 LF |
-| 平台专属 | `web:inspiration-release` 报 `syscall.Flock` undefined（Windows 无此 POSIX syscall；**转成 LF 后在宿主仍编译不过**） | **在目标平台复跑**（容器 / CI）——LF 检出修不了这一类 |
-| cgo / sqlite stub（宿主） | 宿主 `go test` 里 `go-sqlite3 requires cgo to work. This is a stub` | 宿主这批是**连跑都跑不起来**，不是断言失败：容器内跑（宿主可另分片做纯 Go 包） |
-| 环境产物差异 | 音频计费测试（`backend/internal/app/billing_review_audio_test.go`）：**容器里 3 个红**，3 条断言差 ffmpeg 时长（期望 2100 实得 2048、期望 1001 实得 976、期望 90000 实得 89984）。宿主因 cgo stub **没测过**（不是"跨平台仍在"，是没跑起来） | 换机器/换工具版本复现；**在 `origin/main` 基线上同样红、同样差值** → 不是本次引入。注意：这只能证明"不是本次引入"，**证不了"不是缺陷"**——音频计费口径是否要改仍待拍板 |
-
-> 修复前，宿主跑仓库根的门禁脚本会满屏弹控制台窗口（并行子进程没设 `windowsHide`；已在 commit `611043e9` 给
-> `verify-before-push.mjs`、`verify-dsh-e2e.mjs`、`verify-personal-hooks.mjs` 这 3 个仓库脚本补上）——
-> 更根本的办法是**在容器里跑门禁**（Linux，无窗口）。
+噪音先分类再判定（**分类法见全局 `evidence-before-claim` 技能**）。影策的四类实例——行尾噪音（LF 复跑）、
+平台专属（目标平台复跑）、cgo/sqlite stub（容器里跑）、环境产物差异（换基线对拍，只能证「非本次引入」证不了「非缺陷」）
+——完整实例与数值见 references/yingce-acceptance.md。
 
 ## 判据脚本自己先要能跑（2026-12-07 实测）
 
-本机的 `bun` 在 PATH 上是 **npm shim**（**没有 `bun.exe`**），Node 在 Windows 上不经 shell spawn 不了它
-→ 用 `execFileSync("bun", …)` 的判据脚本**在这台机器上从未真跑通过**（报「bun run build 失败」，
-其实是 spawn 失败）。修法：逐个候选实探「能不能 spawn」（配方见 references）。
+本机 `bun` 在 PATH 上是 **npm shim**（没有 `bun.exe`），Node 不经 shell spawn 不了它 →
+`execFileSync("bun", …)` 类判据脚本在这台机器上**从未真跑通过**（报「bun run build 失败」，实为 spawn 失败）。
+逐候选实探能否 spawn 的配方见 references/yingce-acceptance.md 实例 7b。
 **判据脚本在本平台跑不起来 → 该平台的判据从来没成立过。**
 
 ## 多票并行与全量复跑（2026-12-07 实测，四条）
 
-- **容器里的 `/workspaces/open-ai-canvas` 不是 LF 检出**：它是宿主 `D:` 盘的挂载，就是宿主那份 CRLF
-  工作树（容器没配 autocrlf，`git status` 显示几千个文件 modified）。在挂载里跑前端全量得到的是**宿主
-  检出噪音**（实测 12 条失败；同一份代码在 `git archive` 展出的 LF 树里 121 pass / 0 fail）。
-  权威口径 = **容器内新建的 LF 克隆**（`git clone --no-hardlinks` 到 `/tmp` + 软链 `web/node_modules`）。
-- **两套基线不可混着比**：宿主 CRLF 检出与容器 LF 检出是两套失败集合；差分前先钉口径。
-- **共享资源要划归属**：并行两票若都要用共享后端二进制 / 开发库，指定**唯一归属票**（本轮归跑团队
-  判据的那张）；另一张要活跑就另起实例（独立数据目录 + 独立端口 + 自造数据），否则互相打断。
-- **迁符号后只有全量测试能发现断链**：施工方只跑点名测试文件就收工 → 旧 import 路径残留在测试 harness
-  里（实测 4 个 harness 报 `TypeError: xxx is not a function`）。**迁符号前先 grep 全仓 import 点，必须含
-  `web/test/` 与 `web/test/fixtures/`**；**末次编辑后再跑一次全量**（门禁红可能是末次编辑引入的）。
+- 容器里的 `/workspaces/open-ai-canvas` 是**宿主 CRLF 工作树的挂载**，不是 LF 检出——在里面跑前端全量得到的是检出噪音。权威口径 = 容器内新建的 LF 克隆（`git clone --no-hardlinks` 到 `/tmp` + 软链 `web/node_modules`）；两套基线不可混着比。
+- 并行两票共用共享后端 / 开发库时，指定**唯一归属票**，另一张要活跑就另起实例（独立数据目录 + 端口 + 自造数据）。
+- **迁符号前先 grep 全仓 import 点（必含 `web/test/` 与 `web/test/fixtures/`），末次编辑后再跑一次全量**——施工方只跑点名测试文件，旧 import 残留在 harness 里发现不了。细节见 references 实例 8。
 
 ## 容器与宿主之间搬二进制（2026-12-06 实测）
 
@@ -142,6 +141,7 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
    ——只跑目标档位看不出「没差别」；本轮就因此漏掉了「侧栏仍显示被关域入口且点进去 404」。
 4. **用户亲手打开**：把目标档位的前端起起来，让用户自己点一遍——用户唯一会点的那个入口点下去会怎样，
    只有这一段能回答。前三段全绿、用户说「没什么变化」，本轮就发生过一次。
+   开工前先按「真机点验前先钉住『用户看的是哪个实例』」一节确认目标实例（用户看的是哪个容器/端口）。
 
 验证完**必须把签入的生成产物还原成基线档位**（`git checkout -- <两个生成物>`），
 否则工作区脏、后续门禁按错档位跑。

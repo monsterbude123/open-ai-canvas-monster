@@ -165,3 +165,35 @@ personal 档位下短剧入口点进去 404 —— 路由被档位折叠掉了�
 （`Cache-Control: no-cache` 但 ETag 没变）。判定办法：容器内 `grep` 新符号在不在文件里，
 再用带 `?v=<时间戳>` 的请求看 dev server 实际吐出的模块内容。
 处置：在容器内 `touch` 改过的文件，或直接重启 dev server；**别把这当成「代码没生效」的玄学**。
+
+## 实例 9：实例定位与「执行体探测在哪跑」（2026-12-08 实测）
+
+1. **先钉住用户看的是哪个实例**：`docker ps` 里 `yingce-personal` 发布 3001/8081（personal 档位产物），
+   `yingce-dev` 发布 3000/8080（开发实例）。浏览器访问 3001 → 打的是 `yingce-personal`。
+   本轮把 personal 后端重启在 `yingce-dev` 里（那份没被发布），于是「页面 404」查了半轮——
+   根因是**打错实例**，不是代码缺陷。
+   定位动作：`docker ps`（谁发布 3001）→ 容器内 `ps`（跑的是哪个二进制）→
+   `/api/health/live` 的 commit 与当前 HEAD 对齐。
+2. **执行体可用性在「后端进程所在环境」里探测**：宿主 PATH 上有 dsh 0.1.5-rc.1，但后端跑在容器里，
+   容器 PATH 上没有 → 管理台显示「CLI 未安装」。在容器里装 `@deepseek-ai/dsh@0.2.2-rc.5`
+   （不动宿主全局安装）后，管理台显示「可用（实测版本 0.2.2-rc.5）」，画布下拉重新出现该执行体。
+   **探测结论是那个实例的事实**——验收前先确认目标实例的环境与版本门槛。
+3. **选项来源改成「管理台配置驱动」后，未配置的候选会从用户可见列表里消失**：
+   画布「执行 Agent」下拉只列已启用 + 已接入 + 状态可用的执行体；管理台一条都没配时，下拉是空的。
+   验收这类改动必须同时看**管理台清单**与**用户侧下拉**两处，少一处就漏。
+
+## 实例 10：门禁偶发红先判噪音（2026-12-08 实测）
+
+`web:test` 里 `新建短剧使用平台方案，作品草稿独立恢复` 偶发红（宿主 5.28s 超时，bun 默认每用例 5s；
+该用例内部还要再起一个 bun test）。判定步骤：
+
+```bash
+# 同一台宿主跑改动前的提交（worktree + 软链 node_modules），排除「是不是我引入的」
+# 在容器里跑（宿主 Git Bash 的 ln -sfn 不建真链接是复制；对拍比红/红，不受 CRLF 检出影响）
+MSYS_NO_PATHCONV=1 docker exec yingce-dev bash -c 'git worktree add -q /tmp/yingce-prev <改动前的 sha> && \
+  ln -sfn /workspaces/open-ai-canvas/web/node_modules /tmp/yingce-prev/web/node_modules && \
+  cd /tmp/yingce-prev/web && bun test test/drama-create-platform-preset.test.ts'
+```
+
+实测旧提交同样 5.28s 超时；加 `--timeout 30000` 通过（5.34s）；Linux 容器里 2.79s 通过；
+fork CI 一直绿 → **宿主速度问题，不是回归**。判完 `git worktree remove --force /tmp/yingce-prev`。
