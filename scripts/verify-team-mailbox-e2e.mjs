@@ -30,6 +30,8 @@
 // 点名未达成子项与它的前置）/ S13_FAIL（外加一行 S13_RUNTIME_SWITCH_BLOCKED 或
 // S13_RUNTIME_SWITCH_OK）。S13_PARTIAL 与 S13_FAIL 都以非零退出：未达成不得被退出码当成绿。
 
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +45,19 @@ const PASSES = 3;
 const PROMPT = "把「今天适合写一个短剧开场」扩写成两句话";
 const TERMINAL = new Set(["completed", "failed", "cancelled", "rejected"]);
 const REGISTRY_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "backend", "internal", "agent", "runtime", "runtime.go");
+
+// 判定行带版本指纹：光看末行分不清是哪个提交的哪版判据产的。
+function verdictFingerprint() {
+  let self = "unknown";
+  try {
+    self = createHash("sha1").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex").slice(0, 12);
+  } catch {}
+  let head = "unknown";
+  try {
+    head = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {}
+  return `script-sha1=${self} head=${head}`;
+}
 
 if (process.env.TEAM_E2E !== "1") {
   console.log("SKIP TEAM_E2E != 1；需要已启动的后端与受管渠道上至少两个可用模型才能真跑 S13 判据");
@@ -338,9 +353,11 @@ async function main() {
   // 「同一任务可切换 runtime」子判据：注册表只有 1 个可解析 key 时标 blocked，不冒充；
   // 第二个 key 必须指向**另一个入口文件**——同一入口换名字不算切换。
   const runtimes = registeredRuntimes();
-  let runtimeSwitchApplicable = runtimes.length >= 2;
-  const defaultRuntimeEntry = runtimes.find((item) => item.key === defaultRuntimeKey())?.entry ?? "";
-  const alternateRuntime = runtimes.find((item) => item.key !== defaultRuntimeKey());
+  const defaultKey = defaultRuntimeKey();
+  // fail-closed：默认 runtime 读不出来（常量改名 / 格式变了）就不能判切换 ——
+  // 否则「取第一个 key」会把默认 runtime 自己当成「另一个执行体」而假绿。
+  let runtimeSwitchApplicable = runtimes.length >= 2 && defaultKey !== "" && runtimes.some((item) => item.key === defaultKey);
+  const alternateRuntime = defaultKey === "" ? undefined : runtimes.find((item) => item.key !== defaultKey);
   // 「真切换」= 第二个 key 的入口文件与**除自己以外每一个**已登记 key 的入口都不同。
   // 只跟默认 runtime 比是不够的：默认 key 改名后整条按名字分支的判定会短路。
   const sharedEntryWith = alternateRuntime
@@ -375,7 +392,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log(`S13_RUNTIME_SWITCH_OK runtime=${alternate} pass=${switchPassed}/${PASSES}`);
+    console.log(`S13_RUNTIME_SWITCH_OK runtime=${alternate} pass=${switchPassed}/${PASSES} verdict ${verdictFingerprint()}`);
   }
 
   if (passed !== PASSES) {
@@ -398,7 +415,7 @@ async function main() {
   }
   console.log(
     `S13_OK pass=${passed}/${PASSES} status=${last.run.status} board=${last.board.length} messages=${last.messages.length} ` +
-      `parkedWaiters=0 runtimeSwitch=ok`,
+      `parkedWaiters=0 runtimeSwitch=ok verdict ${verdictFingerprint()}`,
   );
 }
 

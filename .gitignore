@@ -120,3 +120,7 @@ backend/tmp_*
 .zocde/
 # Generated locally by scripts/export-theme-skins.ts.
 /web/theme-skins-install.js
+# 过程工件（阶段表 / 票据 / SUMMARY / 台账）与项目技能目录不进版本库：
+# 它们是本地工作材料，误提交会让评审者看到一堆半成品；需要共享时按需单独放行。
+.planning/
+.agents/

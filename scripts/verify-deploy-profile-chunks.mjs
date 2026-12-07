@@ -62,11 +62,26 @@
 // 输出：判定行 DEPLOY_CHUNKS_OK / DEPLOY_CHUNKS_BLOCKED_CORE_DEPS / DEPLOY_CHUNKS_FAIL，或 SKIP。
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// 判定行带版本指纹：光有「CORE_DEPS=0」分不清是哪个提交的哪版判据产的，
+// 也分不清「当时 57 条」与「今天 0 条」。指纹 = 本脚本自身的 sha1 + 仓库 HEAD。
+function verdictFingerprint() {
+  let self = "unknown";
+  try {
+    self = createHash("sha1").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex").slice(0, 12);
+  } catch {}
+  let head = "unknown";
+  try {
+    head = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
+  } catch {}
+  return `script-sha1=${self} head=${head}`;
+}
 const WEB = join(repoRoot, "web");
 const SRC = join(WEB, "src");
 const MANIFEST = join(WEB, "dist", ".vite", "manifest.json");
@@ -526,13 +541,13 @@ try {
     const sizeNote = `产物字节 full=${full.distBytes} personal=${personal.distBytes}（差 ${personal.distBytes - full.distBytes}）`;
 
     if (realFailReasons.length > 0 || driftReasons.length > 0) {
-      console.log(`DEPLOY_CHUNKS_FAIL ${scopeNote} ${progressNote} ${gapNote} ${reachNote}${driftNote} ${sizeNote}`);
+      console.log(`DEPLOY_CHUNKS_FAIL ${scopeNote} ${progressNote} ${gapNote} ${reachNote}${driftNote} ${sizeNote} verdict ${verdictFingerprint()}`);
       exitCode = 1;
     } else if (edges.length > 0 || scopedReachable.length > 0) {
-      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote}`);
+      console.log(`DEPLOY_CHUNKS_BLOCKED_CORE_DEPS ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote} verdict ${verdictFingerprint()}`);
       exitCode = 1;
     } else {
-      console.log(`DEPLOY_CHUNKS_OK ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote}`);
+      console.log(`DEPLOY_CHUNKS_OK ${scopeNote} ${progressNote} ${gapNote} ${reachNote} ${sizeNote} verdict ${verdictFingerprint()}`);
     }
   }
 } catch (error) {
