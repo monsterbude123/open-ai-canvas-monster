@@ -15,6 +15,11 @@ docs/content/docs/*
 !docs/content/docs/plugins/
 docs/content/docs/plugins/*
 !docs/content/docs/plugins/ai-art-critique.mdx
+# 待办与待测试清单（AGENTS.md §9 指定这两份清单的落点）。
+!docs/content/docs/progress/
+docs/content/docs/progress/*
+!docs/content/docs/progress/pending-test.mdx
+!docs/content/docs/progress/todo.mdx
 # Keep the task stability runbook versioned without unignoring generated docs.
 !docs/content/docs/backend/
 docs/content/docs/backend/*

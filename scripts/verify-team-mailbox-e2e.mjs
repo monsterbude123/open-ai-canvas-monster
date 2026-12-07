@@ -132,6 +132,20 @@ function registeredRuntimes() {
   }));
 }
 
+// defaultRuntimeKey 从注册表源文件读出「请求未指定 runtime 时用哪个」——
+// 不写死 "dramagon"：默认 key 一改名，按名字分支的判定就会整条短路
+// （把默认 key 改名后，另一个 key 指向同一入口也会被放行）。
+function defaultRuntimeKey() {
+  let source = "";
+  try {
+    source = readFileSync(REGISTRY_FILE, "utf8");
+  } catch {
+    return "";
+  }
+  const match = source.match(/const\s+defaultRuntime\s*=\s*"([^"]+)"/);
+  return match ? match[1] : "";
+}
+
 async function pickModels() {
   const channels = (await api("/api/admin/channels")).channels ?? [];
   const channel = channels.find((item) => item.id === CHANNEL_ID);
@@ -325,13 +339,18 @@ async function main() {
   // 第二个 key 必须指向**另一个入口文件**——同一入口换名字不算切换。
   const runtimes = registeredRuntimes();
   let runtimeSwitchApplicable = runtimes.length >= 2;
-  const defaultRuntimeEntry = runtimes.find((item) => item.key === "dramagon")?.entry ?? "";
-  const alternateRuntime = runtimes.find((item) => item.key !== "dramagon");
-  if (runtimeSwitchApplicable && alternateRuntime && defaultRuntimeEntry && alternateRuntime.entry === defaultRuntimeEntry) {
+  const defaultRuntimeEntry = runtimes.find((item) => item.key === defaultRuntimeKey())?.entry ?? "";
+  const alternateRuntime = runtimes.find((item) => item.key !== defaultRuntimeKey());
+  // 「真切换」= 第二个 key 的入口文件与**除自己以外每一个**已登记 key 的入口都不同。
+  // 只跟默认 runtime 比是不够的：默认 key 改名后整条按名字分支的判定会短路。
+  const sharedEntryWith = alternateRuntime
+    ? runtimes.find((item) => item.key !== alternateRuntime.key && item.entry === alternateRuntime.entry)
+    : undefined;
+  if (runtimeSwitchApplicable && alternateRuntime && sharedEntryWith) {
     runtimeSwitchApplicable = false;
     console.log(
-      `S13_RUNTIME_SWITCH_BLOCKED 第二个 runtime key（${alternateRuntime.key}）与默认 runtime 指向同一入口文件` +
-        `（${alternateRuntime.entry}）；同一入口换名字不算切换，需真正不同的执行形态`,
+      `S13_RUNTIME_SWITCH_BLOCKED 第二个 runtime key（${alternateRuntime.key}）与另一个已登记 runtime` +
+        `（${sharedEntryWith.key}）指向同一入口文件（${alternateRuntime.entry}）；同一入口换名字不算切换，需真正不同的执行形态`,
     );
   } else if (!runtimeSwitchApplicable) {
     console.log(

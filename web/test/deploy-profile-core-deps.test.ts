@@ -79,7 +79,7 @@ const DOMAINS: DomainRule[] = [
         // 灵感域的可摘半：灵感大厅页面 + 它的专属 store / service（B4 归属裁决）。
         // core 半 lib/inspirations/ 任何档位都装，**不**登记进来——登记了会把创作页打断。
         dirs: ["pages/inspirations/"],
-        namePrefixes: [],
+        namePrefixes: ["inspiration-feed", "inspirationFeed"],
         exclusions: [],
         paths: ["stores/use-inspiration-store.ts", "services/inspiration-catalog.ts"],
     },
@@ -378,6 +378,41 @@ test("两把尺子的排除项同源：判据脚本与守卫对同一个域的�
     }
     // 守卫的路径相对 web/src，脚本的相对仓库根 —— 统一到仓库根再比。
     const repoRelative = (path: string) => (path.startsWith("src/") ? path : `src/${path}`);
+    // 域规则本身（dirs / namePrefixes / paths）也要比：漂移会让两把尺子对「谁是域文件」的判断不同。
+    // 规则可能跨多行（prettier 会把长规则拆开），所以按「`key: {` 起到 `},` 止」收集。
+    const scriptRules = new Map<string, { dirs: string[]; namePrefixes: string[]; paths: string[] }>();
+    const rulesBlock = scriptSource.slice(scriptSource.indexOf("const DOMAIN_RULES = {"));
+    let currentKey = "";
+    let currentBody = "";
+    for (const line of rulesBlock.split("\n")) {
+        if (!currentKey) {
+            const start = line.match(/^\s*(\w+):\s*\{(.*)\r?$/);
+            if (!start) continue;
+            currentKey = start[1];
+            currentBody = start[2];
+            // 单行规则在这一行就闭合；跨行规则靠下面的 `},` 收尾。
+            if (/\},?\s*$/.test(currentBody)) {
+                const list = (field: string) => {
+                    const hit = currentBody.match(new RegExp(`${field}:\\s*\\[([^\\]]*)\\]`));
+                    return hit ? [...hit[1].matchAll(/"([^"]*)"/g)].map((item) => item[1]) : [];
+                };
+                scriptRules.set(currentKey, { dirs: list("dirs"), namePrefixes: list("namePrefixes"), paths: list("paths") });
+                currentKey = "";
+                currentBody = "";
+            }
+            continue;
+        }
+        currentBody += "\n" + line;
+        if (/^\s*\},?\s*\r?$/.test(line)) {
+            const list = (field: string) => {
+                const hit = currentBody.match(new RegExp(`${field}:\\s*\\[([^\\]]*)\\]`));
+                return hit ? [...hit[1].matchAll(/"([^"]*)"/g)].map((item) => item[1]) : [];
+            };
+            scriptRules.set(currentKey, { dirs: list("dirs"), namePrefixes: list("namePrefixes"), paths: list("paths") });
+            currentKey = "";
+            currentBody = "";
+        }
+    }
     for (const rule of DOMAINS) {
         const expected = (scriptExclusions.get(rule.key) ?? []).map(repoRelative).sort();
         assert.deepEqual(
@@ -385,6 +420,12 @@ test("两把尺子的排除项同源：判据脚本与守卫对同一个域的�
             expected,
             `域 ${rule.key} 的排除项与判据脚本不一致：守卫 ${JSON.stringify(rule.exclusions)} vs 脚本 ${JSON.stringify(expected)}`,
         );
+        const scriptRule = scriptRules.get(rule.key);
+        assert.ok(scriptRule, `判据脚本里没有域 ${rule.key} 的规则`);
+        assert.deepEqual(rule.dirs.map(repoRelative), scriptRule.dirs, `域 ${rule.key} 的 dirs 与判据脚本不一致`);
+        assert.deepEqual(rule.namePrefixes, scriptRule.namePrefixes, `域 ${rule.key} 的 namePrefixes 与判据脚本不一致`);
+        assert.deepEqual(rule.paths.map(repoRelative), scriptRule.paths, `域 ${rule.key} 的 paths 与判据脚本不一致`);
+        assert.equal(rule.gate, `__M_${rule.key.toUpperCase()}__`, `域 ${rule.key} 的档位常量与约定不符`);
     }
 });
 
