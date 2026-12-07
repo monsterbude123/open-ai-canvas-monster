@@ -213,7 +213,7 @@ func TestCloudAgentTeamConfigValidation(t *testing.T) {
 		"空 adapter": {{ID: "m", Role: "manager", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
 		"空模型":       {{ID: "m", Role: "manager", Adapter: "dsh"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
 		"工作空间逃逸":    {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m", Workspace: "../escape"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"成员数超过安全上限":     manyTeamMembers(service.cloudAgentTeamMaxMembers() + 1),
+		"成员数超过安全上限": manyTeamMembers(service.cloudAgentTeamMaxMembers() + 1),
 	}
 	for name, team := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -617,9 +617,9 @@ func TestCloudAgentTeamMemberRunsOnDelegatedCanvas(t *testing.T) {
 func TestCloudAgentTeamMultipleWorkersExecute(t *testing.T) {
 	s, _ := wiringTestService(t)
 	calls := withFakeTeamMemberRunner(t, map[string]string{
-		"manager":   "派给每个 worker 的活",
-		"worker-a":  "worker-a 干完了",
-		"worker-b":  "worker-b 干完了",
+		"manager":  "派给每个 worker 的活",
+		"worker-a": "worker-a 干完了",
+		"worker-b": "worker-b 干完了",
 	}, nil)
 
 	run, err := s.CreateCloudAgentRun("user", multiWorkerTestRequest(), "")
