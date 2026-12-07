@@ -526,6 +526,11 @@ func (s *Service) mutateCloudAgentTeamRun(userID, runID, terminalStatus, failure
 				if failureMessage != "" {
 					current.FailureMessage = failureMessage
 				}
+				// 团队终态也要有验收结论：父 run 的终态由团队编排写，结论同样随终态落盘。
+				// 团队完成 = 成员产出齐备（收尾事件带 settled 语义）；团队失败 = 拒绝。
+				if !cloudAgentHasVerdictEvent(&state) {
+					s.cloudAgentRecordVerdict(runID, &state, terminalStatus == "completed", failureMessage)
+				}
 			}
 			return cloudAgentSave(current, &state)
 		})

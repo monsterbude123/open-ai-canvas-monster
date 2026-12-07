@@ -511,6 +511,50 @@ func TestCloudAgentPolicyVerdictCoversEveryFinalizationPath(t *testing.T) {
 			},
 		},
 		{
+			name:        "宿主停机（terminate 路径）",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				run, err := s.repo.CloudAgent("user", runID)
+				if err != nil {
+					t.Fatalf("读取 run 失败：%v", err)
+				}
+				state, decodeErr := cloudAgentDecode(run)
+				if decodeErr != nil {
+					t.Fatalf("解码运行态失败：%v", decodeErr)
+				}
+				if err := s.terminateCloudAgent(run, &state, "宿主停机，本轮已停止"); err != nil {
+					t.Fatalf("停机失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "团队终态（失败）",
+			wantVerdict: "rejected",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				if err := s.mutateCloudAgentTeamRun("user", runID, "failed", "团队编排失败", nil); err != nil {
+					t.Fatalf("写团队终态失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
+			name:        "团队终态（完成）",
+			wantVerdict: "accepted",
+			trigger: func(t *testing.T) (*Service, string) {
+				s, _ := wiringTestService(t)
+				runID := policyNewRunningRun(t, s, nil)
+				if err := s.mutateCloudAgentTeamRun("user", runID, "completed", "", nil); err != nil {
+					t.Fatalf("写团队终态失败：%v", err)
+				}
+				return s, runID
+			},
+		},
+		{
 			name:        "调度完成收尾",
 			wantVerdict: "accepted",
 			trigger: func(t *testing.T) (*Service, string) {

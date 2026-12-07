@@ -388,7 +388,7 @@ func (s *Service) requestCloudAgentMediaBatchApproval(run *model.CloudAgentExecu
 	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
-		return s.terminateCloudAgent(run, "Agent 运行策略不可用，本轮已停止")
+		return s.terminateCloudAgent(run, state, "Agent 运行策略不可用，本轮已停止")
 	}
 	limit := policy.Task.ActiveTaskLimit
 	if limit <= 0 {
@@ -664,7 +664,7 @@ func (s *Service) emitCloudAgentMediaBatchProgress(runID string, state *cloudAge
 func (s *Service) startCloudAgentMediaBatch(run *model.CloudAgentExecution, state *cloudAgentRuntime, call cloudAgentCall) error {
 	batch := state.MediaBatch
 	if batch == nil || batch.ID != state.Approval.ID || batch.CallID != call.ID {
-		return s.terminateCloudAgent(run, "批量生成审批与待执行批次不一致，本轮已停止")
+		return s.terminateCloudAgent(run, state, "批量生成审批与待执行批次不一致，本轮已停止")
 	}
 	if batch.active() {
 		return nil

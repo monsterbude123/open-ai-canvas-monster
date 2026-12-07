@@ -123,4 +123,8 @@ backend/tmp_*
 # 过程工件（阶段表 / 票据 / SUMMARY / 台账）与项目技能目录不进版本库：
 # 它们是本地工作材料，误提交会让评审者看到一堆半成品；需要共享时按需单独放行。
 .planning/
-.agents/
+# 项目技能包随仓库走（全局规则：项目专属经验放项目内 .agents/skills/）：内容已脱敏，无本机路径与凭据。
+.agents/*
+!/.agents/skills/
+!.agents/skills/yingce-dev-env/
+!.agents/skills/yingce-dev-env/**

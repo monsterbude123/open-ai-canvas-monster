@@ -487,7 +487,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 		return nil
 	}
 	if state.Approval != nil && state.Approval.Decision != "" && state.Approval.CallHash != "" && state.Approval.CallHash != cloudAgentApprovalCallHash(call) {
-		return s.terminateCloudAgent(run, "审批内容与待执行操作不一致，本轮已停止")
+		return s.terminateCloudAgent(run, state, "审批内容与待执行操作不一致，本轮已停止")
 	}
 	allowed := cloudAgentToolAllowed(state.Request, call.Function.Name)
 	binding, _ := cloudAgentRegistry().Lookup(call.Function.Name)
@@ -504,7 +504,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 		var mediaPreparation *creationTaskPreparation
 		policy, err := s.RuntimePolicy()
 		if err != nil {
-			return s.terminateCloudAgent(run, "Agent 运行策略不可用，本轮已停止")
+			return s.terminateCloudAgent(run, state, "Agent 运行策略不可用，本轮已停止")
 		}
 		if cloudAgentMediaTool(call.Function.Name) {
 			mediaCall := cloudAgentMediaCall(call)
@@ -630,7 +630,7 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 	}
 	policy, err := s.RuntimePolicy()
 	if err != nil {
-		return s.terminateCloudAgent(run, "Agent 运行策略不可用，本轮已停止")
+		return s.terminateCloudAgent(run, state, "Agent 运行策略不可用，本轮已停止")
 	}
 	// 看图的资源与能力校验在写事务外完成；真实图片只在模型任务执行时读取。
 	var inspectionResult any

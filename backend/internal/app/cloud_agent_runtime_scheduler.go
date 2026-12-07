@@ -210,7 +210,7 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 			} else {
 				message = "Agent 运行状态保存失败，本轮已停止；已有任务结果保留在任务中心"
 			}
-			err = s.terminateCloudAgent(run, message)
+			err = s.terminateCloudAgent(run, nil, message)
 		}
 	}()
 	if run.CleanupPending {
@@ -223,14 +223,14 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 	if err != nil {
 		var appErr *AppError
 		if errors.As(err, &appErr) && appErr != nil {
-			return s.terminateCloudAgent(run, appErr.Message)
+			return s.terminateCloudAgent(run, nil, appErr.Message)
 		}
-		return s.terminateCloudAgent(run, "Agent 运行状态损坏，本轮已停止")
+		return s.terminateCloudAgent(run, nil, "Agent 运行状态损坏，本轮已停止")
 	}
 	if err := s.RequireSkillAccess(run.UserID); err != nil {
 		var appErr *AppError
 		if errors.As(err, &appErr) && (appErr.Status == 401 || appErr.Status == 403) {
-			return s.terminateCloudAgent(run, appErr.Message)
+			return s.terminateCloudAgent(run, &state, appErr.Message)
 		}
 		return err
 	}
@@ -242,7 +242,7 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 	if state.ActiveTaskID != "" {
 		task, err := s.repo.TaskForUser(run.UserID, state.ActiveTaskID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return s.terminateCloudAgent(run, "Agent 模型任务已不存在，本轮已停止")
+			return s.terminateCloudAgent(run, &state, "Agent 模型任务已不存在，本轮已停止")
 		}
 		if err != nil {
 			return err // Transient database failures must not terminate a live task.
@@ -286,7 +286,7 @@ func (s *Service) advanceCloudAgent(run *model.CloudAgentExecution) (err error) 
 		}
 		if task.Status == model.TaskStatusSucceeded {
 			if err := json.Unmarshal([]byte(task.ResultJSON), &result); err != nil {
-				return s.terminateCloudAgent(run, "模型任务结果损坏，本轮已停止")
+				return s.terminateCloudAgent(run, &state, "模型任务结果损坏，本轮已停止")
 			}
 			calls := result.ToolCalls
 			if len(calls) == 0 {
@@ -631,9 +631,29 @@ func cloudAgentInvalidCallReason(call cloudAgentCall, seen map[string]bool) (str
 	return "", false
 }
 
-func (s *Service) terminateCloudAgent(run *model.CloudAgentExecution, message string) error {
+// terminateCloudAgent 停掉一轮并写终态。被宿主停下的轮次也要有验收结论：
+// 失败轮的结论是 rejected（验收层对失败轮不需要事件流就能给结论）。
+// 有运行态时，结论与 run_failed 事件随终态一起落盘；落盘本身失败（例如存储已满）
+// 才退回只标终态——那时连事件都写不进去，记录「验收不可用」比丢掉检查点更安全。
+func (s *Service) terminateCloudAgent(run *model.CloudAgentExecution, state *cloudAgentRuntime, message string) error {
 	if run == nil {
 		return errors.New(message)
+	}
+	if state != nil {
+		err := s.repo.MutateCloudAgent(run.UserID, run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+			current.Status = "failed"
+			current.FailureMessage = truncateRunes(message, 1000)
+			s.cloudAgentRecordVerdict(run.ID, state, false, message)
+			state.event(run.ID, "run_failed", map[string]any{"text": message})
+			return cloudAgentSave(current, state)
+		})
+		if err == nil || errors.Is(err, repository.ErrCreationConflict) {
+			return nil
+		}
+		if !agentStorageCapacityError(err) {
+			return err
+		}
+		// 存储容量不够：结论与事件都落不进去，至少把终态标上。
 	}
 	if err := s.repo.MarkCloudAgentFailed(run.UserID, run.ID, run.Revision, message); err != nil && !errors.Is(err, repository.ErrCreationConflict) {
 		return err
@@ -653,7 +673,7 @@ func (s *Service) failCloudAgent(run *model.CloudAgentExecution, state *cloudAge
 		return cloudAgentSave(current, state)
 	})
 	if agentStorageCapacityError(err) {
-		return s.terminateCloudAgent(run, message)
+		return s.terminateCloudAgent(run, state, message)
 	}
 	return err
 }

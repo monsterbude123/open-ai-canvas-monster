@@ -439,7 +439,7 @@ func (s *Service) DecideCloudAgentApproval(userID, id, approvalID, decision, rea
 		return creationConflict("审批不存在或已过期")
 	}
 	if policy := agenttool.Of(state.Approval.Call.Function.Name); policy.RequiresWorkspaceAdmin && !state.Request.WorkspaceAdmin {
-		_ = s.terminateCloudAgent(run, "当前账号权限已变化，本次管理员操作已取消")
+		_ = s.terminateCloudAgent(run, &state, "当前账号权限已变化，本次管理员操作已取消")
 		return Forbidden("当前账号已无权执行该管理员操作")
 	}
 	// 批准后的收尾由本请求负责，先登记再落库：决定一落库运行就是 running，Pi 会话据登记
