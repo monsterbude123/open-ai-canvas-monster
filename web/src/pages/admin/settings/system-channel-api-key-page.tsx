@@ -13,9 +13,9 @@ import {
 } from "@/services/api/auth";
 import { useAdminContext } from "../admin-context";
 import { AdminPageFrame } from "../components/admin-shell";
-import { AdminDataTable, SettingsSectionCard } from "../components/admin-ui";
+import { AdminStatusBadge } from "../components/admin-ui";
 import { Switch } from "../ui/controls";
-import { AdminModal } from "../ui/overlays";
+import { AdminDrawer, AdminModal } from "../ui/overlays";
 
 type IssueFormValues = {
     userId: string;
@@ -40,6 +40,7 @@ export default function SystemChannelApiKeyPage() {
     const [issueOpen, setIssueOpen] = useState(false);
     const [issuing, setIssuing] = useState(false);
     const [issuedKey, setIssuedKey] = useState("");
+    const [detailKey, setDetailKey] = useState("");
     const [form] = Form.useForm<IssueFormValues>();
 
     const load = useCallback(async () => {
@@ -139,6 +140,8 @@ export default function SystemChannelApiKeyPage() {
     };
 
     const authOn = Boolean(data?.enabled);
+    const keys = data?.keys ?? [];
+    const detail = keys.find((item) => item.id === detailKey);
 
     return (
         <AdminPageFrame
@@ -155,118 +158,120 @@ export default function SystemChannelApiKeyPage() {
                 </Space>
             }
         >
-            <div className="flex flex-col gap-4">
-                {/* 通道开关：总开关是闸门，单独一行说清；渠道位收成紧凑清单。 */}
-                <SettingsSectionCard icon={<KeyRound className="size-4" />} title="通道开关" description="总开关与渠道位都打开时，绑定该渠道的 Key 才会生效。">
-                    <div className="flex flex-col">
-                        <div className="flex items-start justify-between gap-4 pb-3">
-                            <div className="flex min-w-0 flex-col gap-0.5">
-                                <div className="flex items-baseline gap-2">
-                                    <span className="size-1.5 shrink-0 rounded-full" style={{ background: authOn ? "var(--admin-status-success)" : "var(--admin-text-muted)" }} aria-hidden="true" />
-                                    <strong style={{ color: "var(--admin-text)" }}>API Key 通道</strong>
-                                    <span className="text-xs" style={{ color: authOn ? "var(--admin-status-success)" : "var(--admin-text-secondary)" }}>
-                                        {authOn ? "已开启" : "已关闭"}
-                                    </span>
-                                </div>
-                                <p className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                                    {authOn ? "Bearer 凭据现在会生效（仍需对应的渠道位也打开）。" : "关闭时任何 Bearer 凭据都不生效。"}
-                                </p>
-                            </div>
-                            <Switch aria-label="API Key 通道总开关" checked={authOn} disabled={loading} onChange={(checked) => void toggleAuth(checked)} />
-                        </div>
-                        {references.channels.length ? (
-                            <div className="flex flex-col">
-                                {references.channels.map((channel, index) => (
-                                    <div key={channel.id} className="flex items-center justify-between gap-4 py-2.5" style={index > 0 ? { borderTop: "1px solid var(--admin-divider)" } : undefined}>
-                                        <div className="flex min-w-0 flex-col gap-0.5">
-                                            <span className="truncate text-sm font-semibold" style={{ color: "var(--admin-text)" }}>
-                                                {channel.name || channel.id}
-                                            </span>
-                                            <span className="truncate font-mono text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                                                {channel.id}
-                                            </span>
-                                        </div>
-                                        <Switch aria-label={`渠道 ${channel.name || channel.id} 的 API Key 开关`} checked={Boolean(data?.channelEnabled?.[channel.id])} disabled={loading} onChange={(checked) => void toggleChannel(channel.id, checked)} />
-                                    </div>
-                                ))}
-                            </div>
-                        ) : null}
-                    </div>
-                </SettingsSectionCard>
+            <div className="flex flex-col gap-3">
+                {loadError ? <Typography.Text type="danger">{loadError}</Typography.Text> : null}
 
-                {/* Key 清单：标签是锚点（状态点 + 签发时间收在同一格），其余列压成次级信息。 */}
-                <SettingsSectionCard icon={<KeyRound className="size-4" />} title="已签发的 Key" description="列表只有元数据，不含明文与哈希。">
-                    {loadError ? (
-                        <Typography.Text type="danger">{loadError}</Typography.Text>
-                    ) : (
-                        <AdminDataTable<AdminSystemChannelApiKey>
-                            table={{
-                                rowKey: (item) => item.id,
-                                size: "small",
-                                loading,
-                                dataSource: data?.keys ?? [],
-                                pagination: false,
-                                scroll: { x: 720 },
-                                columns: [
-                                    {
-                                        title: "标签",
-                                        dataIndex: "label",
-                                        key: "label",
-                                        render: (value: string, item: AdminSystemChannelApiKey) => (
-                                            <div className="flex flex-col gap-0.5 py-0.5">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="size-1.5 shrink-0 rounded-full" style={{ background: item.enabled ? "var(--admin-status-success)" : "var(--admin-text-muted)" }} aria-hidden="true" />
-                                                    <span className="font-semibold" style={{ color: "var(--admin-text)" }}>
-                                                        {value || "未命名"}
-                                                    </span>
-                                                </div>
-                                                <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                                                    {item.enabled ? "可用" : "已吊销"}
-                                                    {item.createdAt ? ` · 签发于 ${formatTime(item.createdAt)}` : ""}
-                                                </span>
-                                            </div>
-                                        ),
-                                    },
-                                    { title: "归属用户", dataIndex: "userId", key: "userId", render: (value: string) => <span style={{ color: "var(--admin-text-secondary)" }}>{userName(value)}</span> },
-                                    {
-                                        title: "绑定渠道",
-                                        dataIndex: "channels",
-                                        key: "channels",
-                                        render: (values: string[]) => <span style={{ color: "var(--admin-text-secondary)" }}>{values.length ? values.map(channelName).join("、") : "跟随渠道开关"}</span>,
-                                    },
-                                    {
-                                        title: "频次上限",
-                                        dataIndex: "rateLimitPerMinute",
-                                        key: "rateLimitPerMinute",
-                                        render: (value: number) => <span style={{ color: "var(--admin-text-secondary)" }}>{value > 0 ? `${value} 次/分钟` : "跟随账号统一限流"}</span>,
-                                    },
-                                    {
-                                        title: "最近使用",
-                                        dataIndex: "lastUsedAt",
-                                        key: "lastUsedAt",
-                                        render: (value?: string) => <span style={{ color: "var(--admin-text-muted)" }}>{formatTime(value)}</span>,
-                                    },
-                                    {
-                                        title: "操作",
-                                        key: "actions",
-                                        align: "right",
-                                        render: (_, item) =>
-                                            item.enabled ? (
-                                                <Button size="small" danger onClick={() => revoke(item)}>
-                                                    吊销
-                                                </Button>
-                                            ) : (
-                                                <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
-                                                    已吊销
-                                                </span>
-                                            ),
-                                    },
-                                ],
-                            }}
-                        />
-                    )}
-                </SettingsSectionCard>
+                <p className="text-xs" style={{ color: "var(--admin-text-secondary)" }}>
+                    <span className="font-semibold" style={{ color: "var(--admin-text)" }}>
+                        {keys.length}
+                    </span>
+                    {" 把 Key"}
+                    {authOn ? " · 通道已开启" : " · 通道已关闭"}
+                </p>
+
+                {/* 通道开关：总开关是闸门，单独一行说清；渠道位收成紧凑清单。 */}
+                <div className="overflow-hidden" style={{ border: "1px solid var(--admin-border)", borderRadius: "var(--admin-radius-lg)", background: "var(--admin-surface)" }}>
+                    <div className="flex items-center gap-3 px-3.5 py-2.5">
+                        <span className="size-1.5 shrink-0 rounded-full" style={{ background: authOn ? "var(--admin-status-success)" : "var(--admin-text-muted)" }} aria-hidden="true" />
+                        <span className="flex min-w-0 flex-col">
+                            <span className="font-semibold" style={{ color: "var(--admin-text)" }}>
+                                API Key 通道
+                            </span>
+                            <span className="truncate text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                {authOn ? "已开启 · Bearer 凭据现在会生效（仍需对应的渠道位也打开）" : "已关闭 · 关闭时任何 Bearer 凭据都不生效"}
+                            </span>
+                        </span>
+                        <span className="flex-1" />
+                        <Switch aria-label="API Key 通道总开关" checked={authOn} disabled={loading} onChange={(checked) => void toggleAuth(checked)} />
+                    </div>
+                    {references.channels.map((channel, index) => (
+                        <div key={channel.id} className="flex items-center gap-3 px-3.5 py-2" style={index > 0 ? { borderTop: "1px solid var(--admin-divider)" } : { borderTop: "1px solid var(--admin-divider)" }}>
+                            <span className="flex min-w-0 flex-col">
+                                <span className="truncate font-semibold" style={{ color: "var(--admin-text)" }}>
+                                    {channel.name || channel.id}
+                                </span>
+                                <span className="truncate font-mono text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                    {channel.id}
+                                </span>
+                            </span>
+                            <span className="flex-1" />
+                            <Switch aria-label={`渠道 ${channel.name || channel.id} 的 API Key 开关`} checked={Boolean(data?.channelEnabled?.[channel.id])} disabled={loading} onChange={(checked) => void toggleChannel(channel.id, checked)} />
+                        </div>
+                    ))}
+                </div>
+
+                {/* Key 清单：只留标签与状态，明细进抽屉——一屏放得下，窄屏也不横向滚。 */}
+                {keys.length > 0 ? (
+                    <div className="overflow-hidden" style={{ border: "1px solid var(--admin-border)", borderRadius: "var(--admin-radius-lg)", background: "var(--admin-surface)" }}>
+                        {keys.map((item, index) => (
+                            <div key={item.id} className="flex items-center gap-3 px-3.5 py-2.5" style={index > 0 ? { borderTop: "1px solid var(--admin-divider)" } : undefined}>
+                                <button type="button" onClick={() => setDetailKey(item.id)} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+                                    <span className="flex size-6 shrink-0 items-center justify-center rounded" style={{ background: "var(--admin-surface-2)", color: "var(--admin-text-secondary)" }}>
+                                        <KeyRound className="size-3.5" aria-hidden="true" />
+                                    </span>
+                                    <span className="flex min-w-0 flex-col">
+                                        <span className="truncate font-semibold" style={{ color: "var(--admin-text)" }}>
+                                            {item.label || "未命名"}
+                                        </span>
+                                        <span className="truncate text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                            {userName(item.userId)} · {item.channels.length ? item.channels.map(channelName).join("、") : "跟随渠道开关"}
+                                        </span>
+                                    </span>
+                                </button>
+                                <AdminStatusBadge label={item.enabled ? "可用" : "已吊销"} tone={item.enabled ? "success" : "neutral"} />
+                                <Button size="small" onClick={() => setDetailKey(item.id)}>
+                                    详情
+                                </Button>
+                            </div>
+                        ))}
+                    </div>
+                ) : (
+                    <p className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                        {loading ? "正在读取 Key 清单…" : "还没有签发过 Key。"}
+                    </p>
+                )}
             </div>
+
+            {/* 明细进抽屉：页面不滚、不动。 */}
+            <AdminDrawer detail open={Boolean(detail)} title={detail ? detail.label || "未命名" : "渠道 API Key"} onClose={() => setDetailKey("")}>
+                {detail ? (
+                    <div className="flex flex-col gap-4">
+                        <div className="flex items-center gap-2">
+                            <AdminStatusBadge label={detail.enabled ? "可用" : "已吊销"} tone={detail.enabled ? "success" : "neutral"} />
+                            <span className="text-xs" style={{ color: "var(--admin-text-muted)" }}>
+                                服务端只保存哈希，列表里没有明文
+                            </span>
+                        </div>
+                        <dl className="flex flex-col gap-2 text-xs">
+                            {[
+                                ["归属用户", userName(detail.userId)],
+                                ["绑定渠道", detail.channels.length ? detail.channels.map(channelName).join("、") : "跟随渠道开关"],
+                                ["频次上限", detail.rateLimitPerMinute > 0 ? `${detail.rateLimitPerMinute} 次/分钟` : "跟随账号统一限流"],
+                                ["签发时间", formatTime(detail.createdAt)],
+                                ["最近使用", formatTime(detail.lastUsedAt)],
+                                ["Key 标识", detail.id],
+                            ].map(([label, value]) => (
+                                <div key={label} className="flex items-baseline gap-3">
+                                    <dt className="w-20 shrink-0" style={{ color: "var(--admin-text-muted)" }}>
+                                        {label}
+                                    </dt>
+                                    <dd className="min-w-0 break-all" style={{ color: "var(--admin-text-secondary)" }}>
+                                        {value}
+                                    </dd>
+                                </div>
+                            ))}
+                        </dl>
+                        <div className="flex justify-end gap-2">
+                            {detail.enabled ? (
+                                <Button danger onClick={() => revoke(detail)}>
+                                    吊销这把 Key
+                                </Button>
+                            ) : null}
+                            <Button onClick={() => setDetailKey("")}>关闭</Button>
+                        </div>
+                    </div>
+                ) : null}
+            </AdminDrawer>
 
             <AdminModal title="签发渠道 API Key" open={issueOpen} onCancel={() => setIssueOpen(false)} onOk={() => void submitIssue()} confirmLoading={issuing} okText="签发" cancelText="取消" destroyOnHidden>
                 <Form form={form} layout="vertical" className="pt-2">

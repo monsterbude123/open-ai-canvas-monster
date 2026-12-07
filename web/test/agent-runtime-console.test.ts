@@ -172,17 +172,19 @@ test("管理台有 Agent 运行时入口与页面，接口走管理端路径", (
 test("管理页把不可用原因原样呈现：条目不隐藏、原因不吞掉", () => {
     const card = readSource("pages/admin/components/agent-runtime-card.tsx");
     const page = readSource("pages/admin/agent-runtimes-page.tsx");
-    assert.ok(card.includes("state.reason"), "卡片必须显示后端给出的原因");
+    assert.ok(card.includes("runtime.reason"), "卡片必须读后端给出的原因");
+    assert.ok(card.includes("state.blockers"), "卡片必须把后端原因原样呈现（按条目列出）");
     assert.ok(card.includes("agentRuntimeStatusMeta(runtime.status)"), "卡片必须显示可用性状态");
-    assert.ok(page.includes("group.runtimes.map"), "清单按分组逐行渲染，不隐藏未接入的候选");
+    assert.ok(page.includes("runtimes.map"), "清单逐行渲染全部执行体");
+    assert.ok(!page.includes("selectableAgentRuntimes"), "管理台不能按「用户能选的」过滤——没接入的候选也要列出来");
     assert.ok(page.includes("catch (cause)"), "保存失败必须把可读原因呈现出来，不静默吞掉");
     // 行为断言（比源码断言更强）：后端给的原因原样到达状态句，只去掉与状态词重复的前缀。
     const state = runtimeState(runtime({ status: "cli_missing", reason: "claude-code 未安装：PATH 上找不到该命令" }));
     assert.equal(state.label, "CLI 未安装");
-    assert.ok(state.reason.includes("PATH 上找不到该命令"), "后端给的权威原因必须原样呈现");
+    assert.ok(state.blockers.some((item) => item.includes("PATH 上找不到该命令")), "后端给的权威原因必须原样呈现");
     assert.ok(state.next.length > 0, "要告诉管理员下一步该做什么");
     const ready = runtimeState(runtime({ reason: "配置齐备，可以执行" }));
-    assert.equal(ready.reason, "", "可用时不要再重复一遍「可以执行」");
+    assert.equal(ready.blockers.length, 0, "可用时不要再重复一遍「可以执行」");
 });
 
 test("执行 Agent 的模型范围：绑定渠道 + 允许模型集合；未配置的执行 Agent 不施加限制", () => {

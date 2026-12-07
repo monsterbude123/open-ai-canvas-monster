@@ -1,20 +1,22 @@
-// 02-18：管理台新页面的**信息层级**守卫——不许退回「徽章堆砌 + 空控件占版面」。
+// 02-17：管理台新页面的**信息层级与窄屏可用性**守卫——不许退回「徽章堆砌 + 空控件占版面 + 窄屏横向滚」。
 //
-// 真机点验发现的问题（用户原话：「有点抽象」「是在堆砌」）：
+// 真机点验发现的问题（用户原话：「有点抽象」「是在堆砌」「手机端很拥挤」「尽量不要滑动，一个屏幕搞定」）：
 //   - 一个执行 Agent 顶上四五个同权重的徽章（「内置执行体」「已接入生产路径」「未配置模型」「尚未配置」），
 //     同一个事实说了两遍，管理员扫不出「现在该做什么」；
 //   - 还没绑定渠道的执行体，照样摆着「默认模型」下拉与整块「允许模型范围」（空的）；
 //   - 内部标识（入口文件 runtime.mjs、适配器 key）混在主视图里；
-//   - Key 清单 8 列等权重，标签不是锚点。
+//   - Key 清单是 8 列宽表格：窄屏只能横向滚，操作列点不到；
+//   - 页面越往下越长，细节全摊在页面上，��面自己会滚。
 //
-// 本文件守的是**结构**（审美无法机器判定，但「别再堆回去」可以）：
-//   1) 一行一状态：状态只出现一次，且不用胶囊徽章表达；
+// 本文件守**结构**（审美无法机器判定，但「别再堆回去」「窄屏别横向滚」「页面别自己滚」可以）：
+//   1) 一行一状态：清单行至多一个状态标记；
 //   2) 不适用就不摆控件：模型相关控件必须被「有没有绑渠道」守卫；
 //   3) 内部标识只进折叠区；
-//   4) Key 表列数有上限（列多即成表格墙）；
-//   5) 颜色一律走 admin token，不写死色值。
+//   4) 清单不用需要横向滚动的宽表格；
+//   5) 设置进抽屉（页面本身不滚）；
+//   6) 颜色一律走 admin token，不写死色值。
 //
-// 反事实：把三个实现文件换回改动前，1/2/3/4/5 会同时转红（见交付说明里的复现命令）。
+// 反事实：把实现文件换回改动前，判据会同时转红（见交付说明里的复现命令）。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,10 +30,20 @@ const RUNTIME_CARD = readSource("pages/admin/components/agent-runtime-card.tsx")
 const RUNTIME_PAGE = readSource("pages/admin/agent-runtimes-page.tsx");
 const API_KEY_PAGE = readSource("pages/admin/settings/system-channel-api-key-page.tsx");
 
-test("一行一状态：执行 Agent 行不用徽章胶囊表达状态", () => {
-    assert.ok(!RUNTIME_CARD.includes("AdminStatusBadge"), "执行 Agent 行不该再用状态徽章（同一事实会说了两遍）");
-    assert.ok(RUNTIME_CARD.includes("state.label"), "状态词必须仍然显示");
-    assert.ok(RUNTIME_PAGE.includes("group.runtimes.map"), "清单按分组逐行渲染");
+/** 清单行那段源码（到详情组件之前）：行里有什么，判据就看什么。 */
+function rowSource() {
+    const start = RUNTIME_CARD.indexOf("export function AgentRuntimeRow");
+    const end = RUNTIME_CARD.indexOf("export function AgentRuntimeDetail");
+    assert.ok(start > 0 && end > start, "没解析出清单行源码，判据本身失效");
+    return RUNTIME_CARD.slice(start, end);
+}
+
+test("一行一状态：清单行至多一个状态标记", () => {
+    const row = rowSource();
+    const markers = (row.match(/<AdminStatusBadge/g) || []).length;
+    assert.equal(markers, 1, `清单行只允许一个状态标记，实际 ${markers} 个（多徽章 = 同一事实说多遍）`);
+    assert.ok(row.includes("state.label"), "状态词必须仍然显示");
+    assert.ok(RUNTIME_PAGE.includes("runtimes.map"), "清单按分组逐行渲染，不隐藏未接入的候选");
 });
 
 test("不适用就不摆控件：模型相关控件被「绑没绑渠道」守卫", () => {
@@ -47,23 +59,41 @@ test("不适用就不摆控件：模型相关控件被「绑没绑渠道」守�
 test("内部标识只出现在折叠的技术详情里", () => {
     const detailsAt = RUNTIME_CARD.indexOf("<details");
     assert.ok(detailsAt > 0, "技术详情必须收进折叠区");
-    const before = RUNTIME_CARD.slice(0, detailsAt);
-    for (const internal of ["runtime.entry", "runtime.adapterKey", "runtime.cliCommand", "runtime.detectedVersion"]) {
-        assert.ok(!before.includes(internal), `${internal} 是内部标识，不该出现在主视图`);
+    assert.ok(RUNTIME_CARD.includes("{technical.map("), "技术详情必须渲染那份内部标识清单");
+    // 内部标识只允许出现在 technical 那份清单里；清单之外再出现就是漏进主视图。
+    const listAt = RUNTIME_CARD.indexOf("const technical = [");
+    const listEnd = RUNTIME_CARD.indexOf("].filter(Boolean);", listAt);
+    assert.ok(listAt > 0 && listEnd > listAt, "没解析出内部标识清单，判据本身失效");
+    const outside = RUNTIME_CARD.slice(0, listAt) + RUNTIME_CARD.slice(listEnd);
+    for (const internal of ["runtime.entry", "runtime.adapterKey", "runtime.detectedVersion"]) {
+        assert.ok(!outside.includes(internal), `${internal} 是内部标识，只该在技术详情的清单里出现`);
         assert.ok(RUNTIME_CARD.includes(internal), `${internal} 仍需在技术详情里可查`);
     }
+    // CLI 命令名与最低版本是管理员要照着装的，可以出现在「下一步」指引里（那是行动指引，不是内部标识）。
+    assert.ok(RUNTIME_CARD.includes("runtime.cliCommand"), "CLI 命令名要能在下一步指引里说清");
+    assert.ok(RUNTIME_CARD.includes("runtime.minVersion"), "最低版本要能在下一步指引里说清");
+    assert.ok(!outside.includes("runtime.channelName"), "渠道名要从渠道清单查，不从运行时记录里抄");
 });
 
-test("Key 清单的列数有上限：标签当锚点，其余压成次级信息", () => {
-    const columns = API_KEY_PAGE.slice(API_KEY_PAGE.indexOf("columns: ["));
-    const titles = [...columns.matchAll(/title:\s*"([^"]+)"/g)].map((match) => match[1]);
-    assert.ok(titles.length > 0, "没解析出列定义，判据本身失效");
-    assert.ok(titles.length <= 6, `Key 清单列数 ${titles.length} 过多（上限 6）：${titles.join("、")}`);
-    assert.ok(titles.includes("标签"), "标签必须是第一列（锚点）");
-    assert.ok(API_KEY_PAGE.includes("签发于"), "签发时间收到标签格里，不单独占一列");
+test("Key 清单不用需要横向滚动的宽表格", () => {
+    assert.ok(!API_KEY_PAGE.includes("scroll: { x:"), "窄屏不能靠横向滚动看表格（操作列会点不到）");
+    assert.ok(!API_KEY_PAGE.includes("AdminDataTable"), "Key 清单改成响应式行，不用宽表格");
+    assert.ok(!API_KEY_PAGE.includes("overflow-x-auto"), "窄屏不要横向滚动容器");
+    assert.ok(API_KEY_PAGE.includes("吊销"), "操作必须仍然在清单里");
 });
 
-test("状态用色点表达：颜色一律走 admin token，不写死色值", () => {
+test("设置进抽屉：页面本身不滚、不摊开", () => {
+    assert.ok(RUNTIME_PAGE.includes("AdminDrawer"), "执行体设置必须进抽屉");
+    assert.ok(API_KEY_PAGE.includes("AdminDrawer"), "Key 明细必须进抽屉");
+    // 详情组件在页面里只出现一次，且必须落在抽屉内部。
+    const detailAt = RUNTIME_PAGE.indexOf("AgentRuntimeDetail runtime={opened}");
+    assert.ok(detailAt > 0, "详情组件必须挂在选中的那一项上");
+    const drawerAt = RUNTIME_PAGE.indexOf("<AdminDrawer");
+    assert.ok(drawerAt > 0 && detailAt > drawerAt, "详情组件只能在抽屉里出现");
+    assert.equal(RUNTIME_PAGE.split("<AgentRuntimeDetail").length - 1, 1, "详情组件不得同时摊在页面上");
+});
+
+test("状态色一律走 admin token，不写死色值", () => {
     for (const [name, source] of [
         ["agent-runtime-card", RUNTIME_CARD],
         ["agent-runtimes-page", RUNTIME_PAGE],
@@ -73,6 +103,11 @@ test("状态用色点表达：颜色一律走 admin token，不写死色值", ()
         assert.ok(!/rgb\(/.test(source), `${name} 不得写死 rgb 色值`);
         assert.ok(!/hsl\(/.test(source), `${name} 不得写死 hsl 色值`);
     }
-    assert.ok(RUNTIME_CARD.includes("var(--admin-status-success)"), "状态点必须用 token 取色");
-    assert.ok(API_KEY_PAGE.includes("var(--admin-status-success)"), "Key 状态点必须用 token 取色");
+    assert.ok(RUNTIME_PAGE.includes("var(--admin-text-secondary)"), "正文层级要靠 token 的明度差");
+});
+
+test("窄屏不靠固定宽度排版", () => {
+    assert.ok(!/style=\{\{[^}]*width:\s*\d{3,}/.test(RUNTIME_CARD + API_KEY_PAGE), "不要写死几百像素的宽度，窄屏会挤爆");
+    assert.ok(RUNTIME_CARD.includes("truncate"), "长文本要能截断而不是撑破");
+    assert.ok(RUNTIME_CARD.includes("md:grid-cols-"), "清单要按断点折行：窄屏两列、宽屏五列");
 });
