@@ -398,3 +398,143 @@ func TestTeamRunExposesNoDirectMemberDriveEntry(t *testing.T) {
 		t.Fatal("nil 团队不应被判为收敛")
 	}
 }
+
+// barrierExecutor 让每个 worker 的执行在栅栏上会合：只有全部 worker 都到达，栅栏才放行。
+//
+// 这是「真并行」与「假并行」的分界判据：依次执行时先到的 worker 等不到同伴而超时，
+// 那一轮会以失败告终；真正并行时两个 worker 同时停在栅栏上，随后一起放行。
+type barrierExecutor struct {
+	mu      sync.Mutex
+	arrived int
+	total   int
+	gate    chan struct{}
+	timeout time.Duration
+}
+
+func newBarrierExecutor(total int) *barrierExecutor {
+	return &barrierExecutor{total: total, gate: make(chan struct{}), timeout: 2 * time.Second}
+}
+
+func (b *barrierExecutor) Execute(ctx context.Context, member Member, task Task) (string, error) {
+	if member.Role != RoleWorker {
+		return "派给每个 worker 的活", nil
+	}
+	b.mu.Lock()
+	b.arrived++
+	if b.arrived == b.total {
+		close(b.gate)
+	}
+	b.mu.Unlock()
+	select {
+	case <-b.gate:
+		return "worker " + member.ID + " 完成", nil
+	case <-time.After(b.timeout):
+		return "", errors.New("worker 未在栅栏上会合：多个 worker 不是同时在执行")
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (b *barrierExecutor) arrivals() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.arrived
+}
+
+// multipleWorkerMembers 是「一个 manager + 两个 worker」的团队：每个成员独立的
+// adapter、模型与工作空间（判据要求成员之间不共享执行面）。
+func multipleWorkerMembers() []Member {
+	return []Member{
+		{ID: "manager", Role: RoleManager, Adapter: "dsh", Model: "model-manager", Workspace: "wt-manager"},
+		{ID: "worker-a", Role: RoleWorker, Adapter: "claude-code", Model: "model-a", Workspace: "wt-a"},
+		{ID: "worker-b", Role: RoleWorker, Adapter: "codex", Model: "model-b", Workspace: "wt-b"},
+	}
+}
+
+// 10. 多 worker 并行：两个 worker 同时在执行（栅栏会合），各自成功，任务板两条子任务。
+//
+// 反例注释：如果实现把多 worker 做成「看起来并发」的顺序调用（先跑完 worker-a 再跑
+// worker-b），worker-a 会在栅栏上等不到同伴而超时，那条任务会以失败告终——本用例的
+// 「两条子任务都 done」断言因此能区分真并行与假并行。
+func TestTeamRunMultipleWorkersExecuteConcurrently(t *testing.T) {
+	_, team := newTeamRunFixture(t, multipleWorkerMembers()...)
+	executor := newBarrierExecutor(2)
+
+	report, err := RunTeam(context.Background(), team, executor, teamRunOptions())
+	if err != nil {
+		t.Fatalf("多 worker 并行协作失败：%v（report=%+v）", err, report)
+	}
+	if !report.Converged || !TeamRunConverged(team) {
+		t.Fatalf("任务板未收敛：%+v", report.Board)
+	}
+	if executor.arrivals() != 2 {
+		t.Fatalf("到达栅栏的 worker 数 = %d，期望 2（两个 worker 都必须真的执行）", executor.arrivals())
+	}
+	if len(report.Board) != 2 {
+		t.Fatalf("任务板应有两个 worker 各一条子任务：%+v", report.Board)
+	}
+	for _, task := range report.Board {
+		if task.Status != TaskDone {
+			t.Fatalf("子任务 %s 状态 = %q，期望 done（并行失败会落在这里）：%+v", task.ID, task.Status, task)
+		}
+		if task.From != "manager" {
+			t.Fatalf("子任务 %s 必须由 manager 派发：%+v", task.ID, task)
+		}
+	}
+	// 每个 worker 恰好收到一条 manager 派发（派发仍只经 mailbox）。
+	for _, worker := range []string{"worker-a", "worker-b"} {
+		if got := findDeliveries(report.Deliveries, worker, KindTaskAssigned); len(got) != 1 {
+			t.Fatalf("worker %s 应恰好收到 1 条 manager 派发：%+v", worker, report.Deliveries)
+		}
+	}
+	if len(report.Duplicates) != 0 {
+		t.Fatalf("同一消息被重复投递：%+v", report.Duplicates)
+	}
+	if report.ParkedWaiters != 0 {
+		t.Fatalf("收敛后仍有 %d 个 waiter 留在 park 表", report.ParkedWaiters)
+	}
+}
+
+// 11. 多 worker 里有一个失败：失败如实留在任务板上（带失败原因），另一个 worker 的任务
+//
+//	照常完成——失败 worker 的任务不得从任务板上抹掉，否则收敛判定会失真
+//	（板上少一条任务也会被判成收敛）。
+func TestTeamRunMultipleWorkersFailureStaysOnBoard(t *testing.T) {
+	_, team := newTeamRunFixture(t, multipleWorkerMembers()...)
+	executor := newFakeExecutor()
+	executor.outputs["manager"] = "派活"
+	executor.outputs["worker-b"] = "worker-b 干完了"
+	executor.errs["worker-a"] = errors.New("工具执行失败")
+
+	report, err := RunTeam(context.Background(), team, executor, teamRunOptions())
+	if err != nil {
+		t.Fatalf("worker 失败应经回报收敛，而不是中止整轮：%v", err)
+	}
+	if !report.Converged {
+		t.Fatalf("失败的一轮也应收敛（板上如实记着失败）：%+v", report.Board)
+	}
+	if len(report.Board) != 2 {
+		t.Fatalf("任务板应保留两个 worker 的任务（失败任务不得被抹掉）：%+v", report.Board)
+	}
+	byAssignee := map[string]Task{}
+	for _, task := range report.Board {
+		byAssignee[task.Assignee] = task
+	}
+	failed, ok := byAssignee["worker-a"]
+	if !ok {
+		t.Fatalf("任务板上找不到 worker-a 的任务：%+v", report.Board)
+	}
+	if failed.Status != TaskFailed || !strings.Contains(failed.Error, "工具执行失败") {
+		t.Fatalf("失败任务应如实记下状态与原因：%+v", failed)
+	}
+	done, ok := byAssignee["worker-b"]
+	if !ok {
+		t.Fatalf("任务板上找不到 worker-b 的任务：%+v", report.Board)
+	}
+	if done.Status != TaskDone || done.Result != executor.outputs["worker-b"] {
+		t.Fatalf("另一个 worker 的任务应照常完成：%+v", done)
+	}
+	if len(report.Duplicates) != 0 {
+		t.Fatalf("同一消息被重复投递：%+v", report.Duplicates)
+	}
+}

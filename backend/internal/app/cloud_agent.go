@@ -68,6 +68,10 @@ type CloudAgentRequest struct {
 	// RunConfig 是任务级的执行配置（runtime / agent / 模型 / 工作空间）。
 	// 缺省时行为与今天完全一致——ResolveRunConfig 对零值返回零值配置。
 	RunConfig *CloudAgentRunConfig `json:"runConfig,omitempty"`
+	// teamDelegationParentID 是服务端推导的团队委派标识（父团队 run 的 ID）：成员 run
+	// 受委派使用父 run 的画布时，画布独占判定据此放行。它是未导出字段、不参与 JSON
+	// 与幂等指纹——调用方无法自报委派身份，只能由宿主在派生成员请求时写入。
+	teamDelegationParentID string
 }
 
 // CloudAgentPageContext 是页面提供给 Agent 的最小资源身份，不携带镜头正文。
@@ -118,6 +122,9 @@ type cloudAgentState struct {
 	// Admission 是准入时经操作台装配面定格的判定（预算归一化 + 执行路由，G-01-13 收口）。
 	// 零值 = 本接线之前的既有 run；读取侧按缺省链路处理，不回填判定。
 	Admission cloudAgentRunAdmissionRecord `json:"admission,omitempty"`
+	// TeamDelegationParentID 是团队成员 run 的委派父 run（服务端推导，不可由调用方自报）。
+	// 画布独占判定据此让被委派的成员与父 run 共用同一块画布。
+	TeamDelegationParentID string `json:"teamDelegationParentId,omitempty"`
 }
 
 type CloudAgentRun struct {
@@ -477,6 +484,13 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 			return nil, err
 		}
 	}
+	// 团队委派：成员 run 受父 run 委派使用同一块画布。委派标识是未导出字段（请求体里
+	// 到不了这里），这里核对父 run 的身份与画布——服务端从父 run 推导的那一份才算数。
+	if req.teamDelegationParentID != "" {
+		if err := s.verifyCloudAgentTeamDelegation(userID, req); err != nil {
+			return nil, err
+		}
+	}
 	// Freeze the preference document for new requests. A retry without an
 	// explicit revision still resolves the current profile before comparing the
 	// fingerprint; it cannot silently reuse a key with different preferences.
@@ -636,7 +650,7 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	if err != nil {
 		return nil, err
 	}
-	state := cloudAgentState{Version: 1, Request: req, ParentID: parentID, Fingerprint: fingerprint, CreativeAnchor: creativeAnchor, Plan: inheritedPlan, ConfirmationRounds: inheritedConfirmationRounds, ConfirmationFingerprints: inheritedConfirmationFingerprints, Skills: skillPool.Pinned, SkillVersions: skillPool.Versions, SkillHints: skillPool.Hints, Memory: memory, Profile: profile, Policy: policy, CatalogRevision: catalogRevision, Admission: admission}
+	state := cloudAgentState{Version: 1, Request: req, ParentID: parentID, Fingerprint: fingerprint, CreativeAnchor: creativeAnchor, Plan: inheritedPlan, ConfirmationRounds: inheritedConfirmationRounds, ConfirmationFingerprints: inheritedConfirmationFingerprints, Skills: skillPool.Pinned, SkillVersions: skillPool.Versions, SkillHints: skillPool.Hints, Memory: memory, Profile: profile, Policy: policy, CatalogRevision: catalogRevision, Admission: admission, TeamDelegationParentID: req.teamDelegationParentID}
 	canonical := cloudAgentCanonicalFor(system, history, req.Prompt, req, len(profile.Layers) > 0)
 	if req.PageContext != nil {
 		catalog := map[string]any{"role": "user", "content": cloudAgentPageScopeNotice(nil, req.PageContext), cloudAgentContextSourceKey: "page_context"}

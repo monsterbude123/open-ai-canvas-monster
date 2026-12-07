@@ -123,8 +123,8 @@ func TeamRunConverged(team *Team) bool {
 }
 
 // RunTeam 由宿主编排一轮团队协作：为每个成员起独立执行，经 mailbox 把初始任务派给
-// manager，manager 执行后经 Team.Assign 派给 worker，worker 执行后经 Team.Report 回报，
-// manager 经 mailbox 收到回报后整轮收敛。成员之间没有任何直接调用面。
+// manager，manager 执行后经 Team.Assign 把子任务派给全部 worker，worker 各自执行后经
+// Team.Report 回报，manager 经 mailbox 收到回报后整轮收敛。成员之间没有任何直接调用面。
 //
 // 返回的 report 在出错时同样非 nil：宿主据此把事实写进运行记录，再决定 run 终态。
 func RunTeam(ctx context.Context, team *Team, executor MemberExecutor, opts TeamRunOptions) (*TeamRunReport, error) {
@@ -143,7 +143,7 @@ func RunTeam(ctx context.Context, team *Team, executor MemberExecutor, opts Team
 	if opts.Deadline <= 0 {
 		return nil, ErrNoDeadline
 	}
-	roles, err := teamManagerAndWorker(team)
+	roles, err := teamManagerAndWorkers(team)
 	if err != nil {
 		return nil, err
 	}
@@ -191,14 +191,16 @@ func RunTeam(ctx context.Context, team *Team, executor MemberExecutor, opts Team
 	return report, nil
 }
 
-// teamRoles 是本轮协作的两个执行角色（第一版只验证两 Agent 协作）。
+// teamRoles 是本轮协作的执行角色：一个 manager 与若干 worker。
+// worker 可以有多个——manager 把同一轮任务拆给每个 worker，各自在自己的成员循环里
+// 独立执行；协作面仍然只有 mailbox（D-05 不变）。
 type teamRoles struct {
 	manager Member
-	worker  Member
+	workers []Member
 }
 
-// teamManagerAndWorker 取登记顺序里的第一个 manager 与第一个 worker。
-func teamManagerAndWorker(team *Team) (teamRoles, error) {
+// teamManagerAndWorkers 取登记顺序里的第一个 manager 与全部 worker。
+func teamManagerAndWorkers(team *Team) (teamRoles, error) {
 	roles := teamRoles{}
 	for _, member := range team.Members() {
 		switch member.Role {
@@ -207,15 +209,13 @@ func teamManagerAndWorker(team *Team) (teamRoles, error) {
 				roles.manager = member
 			}
 		case RoleWorker:
-			if roles.worker.ID == "" {
-				roles.worker = member
-			}
+			roles.workers = append(roles.workers, member)
 		}
 	}
 	if roles.manager.ID == "" {
 		return roles, ErrNoManager
 	}
-	if roles.worker.ID == "" {
+	if len(roles.workers) == 0 {
 		return roles, ErrNoWorker
 	}
 	return roles, nil
@@ -269,8 +269,15 @@ func (t *Team) handleMemberMessage(ctx context.Context, member Member, roles tea
 			return fmt.Errorf("manager %s 执行失败: %w", member.ID, err)
 		}
 		// manager 派发：经 Team.Assign 走 mailbox，成员之间不直连。
-		assigned := Task{ID: assignedTaskID(task.ID, roles.worker.ID), Title: task.Title, Body: output}
-		return t.Assign(ctx, member.ID, roles.worker.ID, assigned)
+		// 每个 worker 各拿一条子任务（任务 ID 按 worker 派生，互不冲突），随后在各自的
+		// 成员循环里并行执行。
+		for _, worker := range roles.workers {
+			assigned := Task{ID: assignedTaskID(task.ID, worker.ID), Title: task.Title, Body: output}
+			if err := t.Assign(ctx, member.ID, worker.ID, assigned); err != nil {
+				return err
+			}
+		}
+		return nil
 	case KindTaskAssigned:
 		if msg.To != member.ID {
 			return nil

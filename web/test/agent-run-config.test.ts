@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 import { agentRuntimeRunConfig, type AgentRuntimeView } from "@/lib/agent-runtime";
-import { agentRunConfigFields, buildAgentRunConfig, type AgentRunConfig } from "@/services/api/agent";
+import { agentRunConfigFields, applyAgentTeamEvent, buildAgentRunConfig, buildAgentTeam, EMPTY_AGENT_TEAM_STATE, type AgentRunConfig, type AgentTeamMember } from "@/services/api/agent";
 
 /**
  * 票 01-09 T3（单概念修订）：任务级「执行 Agent」选择——产品面只有一个概念（REQ-08），
@@ -117,5 +117,55 @@ describe("TestAgentRunConfig", () => {
     test("模型覆盖独立于执行 Agent", () => {
         const body = buildBody(agentRuntimeRunConfig(runtimes(), "dsh"), "m1");
         assert.deepEqual(body.runConfig, { runtime: "dsh", model: "m1" });
+    });
+
+    test("team 成员清单逐字段映射", () => {
+        const team: AgentTeamMember[] = [
+            { id: " manager ", role: "manager", adapter: " dsh ", model: " model-manager ", workspace: " wt-manager " },
+            { id: "worker-a", role: "worker", adapter: "claude-code", model: "model-a" },
+        ];
+        // 逐字段映射：id / role / adapter / model / workspace，空白被裁掉，缺省 workspace 不出现。
+        assert.deepEqual(buildAgentTeam(team), [
+            { id: "manager", role: "manager", adapter: "dsh", model: "model-manager", workspace: "wt-manager" },
+            { id: "worker-a", role: "worker", adapter: "claude-code", model: "model-a" },
+        ]);
+        const body = buildBody(buildAgentRunConfig({ team }));
+        assert.deepEqual(body.runConfig?.team, [
+            { id: "manager", role: "manager", adapter: "dsh", model: "model-manager", workspace: "wt-manager" },
+            { id: "worker-a", role: "worker", adapter: "claude-code", model: "model-a" },
+        ]);
+        // 缺省态不发 team 键：既有「不选就不发 runConfig」的语义不被团队配置破坏。
+        assert.equal("team" in (buildBody(undefined).runConfig ?? {}), false);
+        assert.equal(buildAgentTeam([]), undefined);
+        assert.equal(buildAgentTeam(undefined), undefined);
+        assert.equal(buildAgentRunConfig({}), undefined);
+    });
+
+    test("团队事件折进团队状态：成员、角色、状态与任务板各自独立于对话消息", () => {
+        let state = EMPTY_AGENT_TEAM_STATE;
+        state = applyAgentTeamEvent(state, {
+            type: "team_started",
+            payload: {
+                members: [
+                    { id: "manager", role: "manager", adapter: "dsh", model: "m1" },
+                    { id: "worker-a", role: "worker", adapter: "claude-code", model: "m2" },
+                ],
+            },
+        });
+        assert.equal(state.started, true);
+        assert.equal(state.members.length, 2);
+        assert.equal(state.members[0].role, "manager");
+
+        state = applyAgentTeamEvent(state, { type: "team_member_started", payload: { memberId: "worker-a", role: "worker", taskId: "root-worker-a", runId: "run-1" } });
+        assert.equal(state.members.find((member) => member.id === "worker-a")?.status, "running");
+
+        state = applyAgentTeamEvent(state, { type: "team_message", payload: { memberId: "worker-a", messageId: "m-1" } });
+        assert.equal(state.members.find((member) => member.id === "worker-a")?.messages, 1);
+
+        state = applyAgentTeamEvent(state, { type: "team_completed", payload: { converged: true, board: [{ taskId: "root-worker-a", status: "done", assignee: "worker-a", result: "干完了" }] } });
+        assert.equal(state.completed, true);
+        assert.equal(state.converged, true);
+        assert.equal(state.board.length, 1);
+        assert.equal(state.board[0].result, "干完了");
     });
 });

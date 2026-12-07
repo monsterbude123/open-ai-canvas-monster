@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"yingce/backend/internal/agent/dramagon"
+	"yingce/backend/internal/platform"
 )
 
 // agentWorkspaceDirectory 是工作空间白名单根在数据目录下的固定子目录：工作空间只在
@@ -79,9 +80,18 @@ func (s *Service) ResolveRunConfig(input CloudAgentRunConfig) (dramagon.RunConfi
 	}, nil
 }
 
-// cloudAgentTeamMaxMembers 是团队成员数的安全上限（防止一次请求起无界个执行）。
-// 它是安全边界，不是产品侧的成员数决策——后者仍在 CONTEXT deferred 清单里。
-const cloudAgentTeamMaxMembers = 8
+// cloudAgentTeamMaxMembers 返回生效的成员数上限：系统设置里的团队成员上限，缺省 8。
+// 上限是后端配置（管理台可调），前端不写死成员数上限。
+func (s *Service) cloudAgentTeamMaxMembers() int {
+	if s == nil || s.repo == nil {
+		return platform.DefaultRuntimeAgentTeamMembers
+	}
+	policy, err := s.RuntimePolicy()
+	if err != nil || policy.Task.AgentTeamMaxMembers <= 0 {
+		return platform.DefaultRuntimeAgentTeamMembers
+	}
+	return policy.Task.AgentTeamMaxMembers
+}
 
 // ResolveTeamMembers 校验并归一化任务级团队配置，返回 dramagon.Member 列表。
 // 缺省（未配置团队）返回 nil：调用方据此走今天的单会话链路，零语义变化。
@@ -89,8 +99,9 @@ func (s *Service) ResolveTeamMembers(input CloudAgentRunConfig) ([]dramagon.Memb
 	if len(input.Team) == 0 {
 		return nil, nil
 	}
-	if len(input.Team) > cloudAgentTeamMaxMembers {
-		return nil, fmt.Errorf("团队成员最多 %d 个，当前 %d 个", cloudAgentTeamMaxMembers, len(input.Team))
+	limit := s.cloudAgentTeamMaxMembers()
+	if len(input.Team) > limit {
+		return nil, fmt.Errorf("团队成员最多 %d 个，当前 %d 个", limit, len(input.Team))
 	}
 	members := make([]dramagon.Member, 0, len(input.Team))
 	seen := make(map[string]bool, len(input.Team))

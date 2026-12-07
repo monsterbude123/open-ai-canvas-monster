@@ -229,6 +229,7 @@ mock.module("@/components/canvas/canvas-cloud-agent-panel-parts", () => ({
         historyUI = props;
         return <div>历史</div>;
     },
+    AgentTeamBoard: () => null,
 }));
 mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({ CanvasAgentSkillLibraryModal: () => null }));
 mock.module("@/components/skills/skill-recommendations-modal", () => ({ SkillRecommendationsModal: () => null }));

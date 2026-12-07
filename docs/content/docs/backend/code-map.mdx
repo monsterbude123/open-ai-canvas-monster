@@ -422,6 +422,9 @@ HTTP 请求 -> handler -> service（稳定导入面 / 别名）-> app（组合�
 - 进程治理：`backend/internal/agent/dramagon/` 的 `process_identity*.go`（跨平台进程身份）、`supervisor.go` 与 `termination.go`（监督者与终止阶梯）、`output_sink.go`（有界输出与截断标记）。
 - 容器执行：`container_driver.go`（驱动接口、能力标志、封闭错误码）与 `container_docker.go`（命令行映射）。
 - 团队编排：`mailbox.go`（消息总线）与 `team.go`（角色与共享任务板）。
+- 团队成员执行：`backend/internal/agent/dramagon/team_run.go`（宿主编排一轮协作：manager 经 `Team.Assign` 把子任务派给每个 worker，成员各自独立执行、并行推进，收敛判据是任务板全部终态）。
+- 团队模式宿主编排：`backend/internal/app/cloud_agent_team.go`（团队 run 的调度分叉、成员执行复用既有 run 链路、按成员幂等键复用既有成员 run——进程重启后续跑不重复执行也不重复计费、父 run 的团队事件按编排事实去重）；团队成员受父 run 委派使用同一块画布，委派标识由服务端从父 run 推导（`app/cloud_agent.go`），画布独占判定据此放行被委派的成员（`backend/internal/repository/cloud_agent_canvas.go`），其余画布 run 的互斥语义不变。
+- 团队模式在画布上的呈现：`web/src/services/api/agent.ts`（任务级 `team` 成员清单与团队事件到团队状态的折叠）、`web/src/components/canvas/canvas-cloud-agent-panel.tsx` 与 `canvas-cloud-agent-panel-parts.tsx`（发起区的成员清单编辑面与成员/任务板视图）。成员上限与角色语义由后端裁决（系统设置里的团队成员上限，默认 8），前端不写死上限。
 - 策略层：`backend/internal/agent/dramagon/policy/policy.go`（上下文装配 / 验收 / 恢复三接口）。
 - 任务级运行配置：`backend/internal/agent/dramagon/task_config.go`（配置结构与校验）、`app/cloud_agent_run_config.go`（解析入口）、`app/cloud_agent_pi_request.go`（写入运行时请求）；前端 `web/src/services/api/agent.ts` 与 `web/src/components/canvas/canvas-cloud-agent-panel.tsx`。
 - 模型流量鉴权：`app/apikey_auth.go`（API Key 签发与校验）、`handler/auth.go` 的系统渠道代理凭据解析。

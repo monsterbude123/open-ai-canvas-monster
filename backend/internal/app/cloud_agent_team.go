@@ -27,7 +27,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/agent/dramagon"
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
@@ -135,13 +137,8 @@ func (s *Service) runCloudAgentTeamSession(ctx context.Context, userID, runID st
 	if err := s.RequireSkillAccess(userID); err != nil {
 		return err
 	}
-	// 进程重启后的恢复会重新进入这里：已经编排过的一轮不重跑（否则成员会被重复执行、
-	// 重复计费），直接如实失败，让用户新建一轮。
-	if cloudAgentTeamStarted(&state) {
-		message := "团队编排在本轮已启动过，进程重启后不重跑（避免重复执行与重复计费）；请新建一轮"
-		s.failCloudAgentTeamRun(userID, runID, message)
-		return errors.New(message)
-	}
+	// 进程重启后的恢复会重新进入这里：已执行过的成员按幂等键复用既有 run（不重新起执行，
+	// 因此不重复计费），未完成的成员继续等既有 run 收敛——续跑，不是「再跑一遍」。
 
 	mailbox := dramagon.NewMailbox()
 	defer mailbox.Close()
@@ -221,6 +218,19 @@ type cloudAgentTeamExecutor struct {
 
 // Execute 实现 dramagon.MemberExecutor：只有成员循环在成员取到自己的消息之后才会调用它。
 func (e cloudAgentTeamExecutor) Execute(ctx context.Context, member dramagon.Member, task dramagon.Task) (string, error) {
+	// 已完成的同一成员任务：复用既有 run 的终态与回复文本，不重新起执行。
+	// 进程重启后的续跑走这条——重新执行等于重复计费。
+	memberRunID, text, reused, err := e.s.cloudAgentTeamMemberCompleted(e.userID, e.parentRunID, member, task)
+	if err != nil {
+		return "", err
+	}
+	if reused {
+		if err := e.s.recordCloudAgentTeamMemberStarted(e.userID, e.parentRunID, member, task, memberRunID); err != nil {
+			return "", err
+		}
+		e.s.recordCloudAgentTeamMemberFinished(e.userID, e.parentRunID, member, task, memberRunID, "completed", utf8.RuneCountInString(text), "")
+		return text, nil
+	}
 	output, err := cloudAgentTeamMemberRunner(e.s, ctx, e.userID, e.parent, e.parentRunID, member, task)
 	if err != nil {
 		return "", err
@@ -236,13 +246,7 @@ func (s *Service) runCloudAgentTeamMember(ctx context.Context, userID string, pa
 	if err != nil {
 		return "", fmt.Errorf("成员 %s 起执行失败：%w", member.ID, err)
 	}
-	if err := s.mutateCloudAgentTeamRun(userID, parentRunID, "", "", []cloudAgentTeamEvent{{
-		kind: "team_member_started",
-		payload: map[string]any{
-			"memberId": member.ID, "role": string(member.Role), "adapter": member.Adapter,
-			"model": member.Model, "workspace": member.Workspace, "taskId": task.ID, "runId": run.ID,
-		},
-	}}); err != nil {
+	if err := s.recordCloudAgentTeamMemberStarted(userID, parentRunID, member, task, run.ID); err != nil {
 		return "", err
 	}
 	if err := s.waitCloudAgentTeamMemberRun(ctx, userID, run.ID); err != nil {
@@ -256,6 +260,40 @@ func (s *Service) runCloudAgentTeamMember(ctx context.Context, userID string, pa
 	}
 	s.recordCloudAgentTeamMemberFinished(userID, parentRunID, member, task, run.ID, "completed", utf8.RuneCountInString(text), "")
 	return text, nil
+}
+
+// cloudAgentTeamMemberCompleted 查同一成员同一任务的既有终态 run：已完成就直接取它的
+// 回复文本。幂等键是确定性派生的，同一成员任务重入必命中同一条 run——复用因此不会
+// 变成「再跑一遍」。
+func (s *Service) cloudAgentTeamMemberCompleted(userID, parentRunID string, member dramagon.Member, task dramagon.Task) (string, string, bool, error) {
+	runID := cloudAgentID(userID, cloudAgentTeamMemberIdempotencyKey(parentRunID, member.ID, task.ID))
+	run, err := s.repo.CloudAgent(userID, runID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
+	}
+	if run.Status != "completed" {
+		return "", "", false, nil
+	}
+	text, err := s.cloudAgentTeamMemberText(userID, runID)
+	if err != nil {
+		// 已完成但没有产出文本：不算可复用，交给正常路径如实报失败。
+		return "", "", false, nil
+	}
+	return runID, text, true, nil
+}
+
+// recordCloudAgentTeamMemberStarted 把成员开工事实写进父 run（重启续跑时同一事实只写一次）。
+func (s *Service) recordCloudAgentTeamMemberStarted(userID, parentRunID string, member dramagon.Member, task dramagon.Task, memberRunID string) error {
+	return s.mutateCloudAgentTeamRun(userID, parentRunID, "", "", []cloudAgentTeamEvent{{
+		kind: "team_member_started",
+		payload: map[string]any{
+			"memberId": member.ID, "role": string(member.Role), "adapter": member.Adapter,
+			"model": member.Model, "workspace": member.Workspace, "taskId": task.ID, "runId": memberRunID,
+		},
+	}})
 }
 
 // recordCloudAgentTeamMemberFinished 把成员 run 的终态写进父 run（失败也写，便于诊断）。
@@ -274,12 +312,14 @@ func (s *Service) recordCloudAgentTeamMemberFinished(userID, parentRunID string,
 
 // cloudAgentTeamMemberRequest 由父请求派生成员执行请求：独立模型、独立工作空间、独立
 // adapter，且不带团队配置（成员执行是单会话，不递归进团队编排）。
+//
+// 成员受委派使用父 run 的画布：画布绑定与画布上下文随父请求继承，委派标识由服务端从
+// 父 run 推导（调用方自报无效）。页面上下文仍然清空——成员协作的是画布，不是页面。
 func cloudAgentTeamMemberRequest(parent CloudAgentRequest, parentRunID string, member dramagon.Member, task dramagon.Task) CloudAgentRequest {
 	req := parent
-	// 成员执行走平台级对话：画布上的 cloud_agent run 互斥，成员 run 与父 run 并存会被拒。
-	req.CanvasID = ""
+	req.CanvasID = parent.CanvasID
+	req.teamDelegationParentID = parentRunID
 	req.PageContext = nil
-	req.ContextScope = nil
 	req.FocusNodeIDs = nil
 	req.FocusNodeOmittedCount = 0
 	req.PinnedSkillIDs = nil
@@ -302,6 +342,27 @@ func cloudAgentTeamMemberRequest(parent CloudAgentRequest, parentRunID string, m
 		req.Budget.MaxSteps = cloudAgentTeamMemberMaxSteps
 	}
 	return req
+}
+
+// verifyCloudAgentTeamDelegation 核对团队委派身份：父 run 必须存在、属于当前用户、
+// 是一轮团队协作，且画布与成员 run 一致。委派标识由服务端从父 run 推导，调用方
+// 无法自报——自报到不了这里（未导出字段），越权面因此不存在。
+func (s *Service) verifyCloudAgentTeamDelegation(userID string, req CloudAgentRequest) error {
+	parent, err := s.repo.CloudAgent(userID, req.teamDelegationParentID)
+	if err != nil {
+		return kernel.NotFound("团队委派的父运行不存在或不属于当前用户")
+	}
+	state, err := cloudAgentDecode(parent)
+	if err != nil {
+		return WrapAppError(409, "团队父运行状态不可用，无法派生成员执行", err)
+	}
+	if state.Request.RunConfig == nil || len(state.Request.RunConfig.Team) == 0 {
+		return BadAuthRequest("团队委派只能来自团队协作的父运行")
+	}
+	if state.Request.CanvasID != req.CanvasID {
+		return BadAuthRequest("团队成员不能使用父运行之外的画布")
+	}
+	return nil
 }
 
 // parentRuntimeName 取父请求的任务级 runtime 标识（缺省即注册表默认实现）。
@@ -406,17 +467,33 @@ func (s *Service) cloudAgentTeamMemberText(userID, runID string) (string, error)
 	return text, nil
 }
 
-// cloudAgentTeamStarted 判断这一轮是否已经启动过团队编排（进程重启后不重跑）。
-func cloudAgentTeamStarted(state *cloudAgentRuntime) bool {
-	if state == nil {
-		return false
-	}
-	for _, event := range state.Events {
-		if event.Type == "team_started" {
+// cloudAgentTeamEventRecorded 判断这条团队事件是不是已经写过：重启续跑时同一件编排事实
+// 只写一次（team_started、成员开工与收尾都带成员与任务身份）。
+func cloudAgentTeamEventRecorded(events []CloudAgentEvent, event cloudAgentTeamEvent) bool {
+	identity := cloudAgentTeamEventIdentity(event.kind, event.payload)
+	for _, existing := range events {
+		if existing.Type != event.kind {
+			continue
+		}
+		if cloudAgentTeamEventIdentity(existing.Type, existing.Payload) == identity {
 			return true
 		}
 	}
 	return false
+}
+
+// cloudAgentTeamEventIdentity 取团队事件的身份：同一 kind 下区分「同一件事」与「另一件事」。
+// 消息类事件按 mailbox 的消息 ID 识别（mailbox 是每一轮协作的会话面）；编排事实类事件
+// 按成员与任务识别，因此跨进程重启仍然稳定。
+func cloudAgentTeamEventIdentity(kind string, payload map[string]any) string {
+	switch kind {
+	case "team_member_started", "team_member_finished":
+		return kind + "|" + stringValue(payload["memberId"]) + "|" + stringValue(payload["taskId"])
+	case "team_message":
+		return kind + "|" + stringValue(payload["messageId"])
+	default:
+		return kind
+	}
 }
 
 // mutateCloudAgentTeamRun 把团队事件与（可选）终态写进父 run；版本冲突时重试。
@@ -436,6 +513,10 @@ func (s *Service) mutateCloudAgentTeamRun(userID, runID, terminalStatus, failure
 				return decodeErr
 			}
 			for _, event := range events {
+				if cloudAgentTeamEventRecorded(state.Events, event) {
+					// 同一件编排事实已经写过（进程重启后续跑）：不重复写。
+					continue
+				}
 				state.event(runID, event.kind, event.payload)
 			}
 			if terminalStatus != "" {

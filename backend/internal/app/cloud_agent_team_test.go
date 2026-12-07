@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"yingce/backend/internal/agent/dramagon"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 // teamMemberCall 记录一次成员执行（宿主侧收到的成员元数据与任务）。
@@ -65,6 +67,52 @@ func teamTestRequest() CloudAgentRequest {
 	req.Prompt = "把一句话扩成两句"
 	req.RunConfig = teamRunConfig()
 	return req
+}
+
+// teamCanvasRunConfig 是「成员真的起 run」的团队配置：成员模型取测试目录里已有的模型
+// （成员 run 走既有 run 链路，模型必须能解析）。
+func teamCanvasRunConfig() *CloudAgentRunConfig {
+	return &CloudAgentRunConfig{Team: []CloudAgentTeamMember{
+		{ID: "manager", Role: "manager", Adapter: "dsh", Model: "text-test", Workspace: "wt-manager"},
+		{ID: "worker", Role: "worker", Adapter: "claude-code", Model: "text-test", Workspace: "wt-worker"},
+	}}
+}
+
+// teamCanvasTestRequest 是绑定画布、成员真的起 run 的团队请求。
+func teamCanvasTestRequest() CloudAgentRequest {
+	req := agentTestRequest()
+	req.Prompt = "把一句话扩成两句"
+	req.RunConfig = teamCanvasRunConfig()
+	return req
+}
+
+// multiWorkerTestRequest 是一个 manager + 两个 worker 的团队请求。
+func multiWorkerTestRequest() CloudAgentRequest {
+	req := agentTestRequest()
+	req.Prompt = "把一句话扩成两句"
+	req.RunConfig = &CloudAgentRunConfig{Team: []CloudAgentTeamMember{
+		{ID: "manager", Role: "manager", Adapter: "dsh", Model: "model-manager", Workspace: "wt-manager"},
+		{ID: "worker-a", Role: "worker", Adapter: "claude-code", Model: "model-a", Workspace: "wt-a"},
+		{ID: "worker-b", Role: "worker", Adapter: "codex", Model: "model-b", Workspace: "wt-b"},
+	}}
+	return req
+}
+
+// completeCloudAgentTeamMemberRun 把成员 run 置为终态并写入助手回复（模拟成员真的跑完）。
+func completeCloudAgentTeamMemberRun(s *Service, userID, runID, text string) error {
+	execution, err := s.repo.CloudAgent(userID, runID)
+	if err != nil {
+		return err
+	}
+	state, err := cloudAgentDecode(execution)
+	if err != nil {
+		return err
+	}
+	state.event(runID, "assistant_message", map[string]any{"text": text})
+	return s.repo.MutateCloudAgent(userID, runID, execution.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
+		current.Status = "completed"
+		return cloudAgentSave(current, &state)
+	})
 }
 
 // waitCloudAgentTeamTerminal 轮询到 run 终态（团队编排写终态，不走单会话收尾）。
@@ -165,7 +213,7 @@ func TestCloudAgentTeamConfigValidation(t *testing.T) {
 		"空 adapter": {{ID: "m", Role: "manager", Model: "m"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
 		"空模型":       {{ID: "m", Role: "manager", Adapter: "dsh"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
 		"工作空间逃逸":    {{ID: "m", Role: "manager", Adapter: "dsh", Model: "m", Workspace: "../escape"}, {ID: "w", Role: "worker", Adapter: "codex", Model: "m2"}},
-		"成员数超过安全上限": manyTeamMembers(cloudAgentTeamMaxMembers + 1),
+		"成员数超过安全上限":     manyTeamMembers(service.cloudAgentTeamMaxMembers() + 1),
 	}
 	for name, team := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -362,34 +410,251 @@ func TestCloudAgentTeamMemberFailureWritesFailedRun(t *testing.T) {
 	}
 }
 
-// 7. 进程重启后的恢复不重跑：已启动过团队编排的 run 直接如实失败，不重复执行成员。
-func TestCloudAgentTeamRunNotRestartedAfterProcessRestart(t *testing.T) {
-	s, _ := wiringTestService(t)
-	calls := withFakeTeamMemberRunner(t, map[string]string{"manager": "派活", "worker": "完成"}, nil)
+// 7. 进程重启后的恢复：续跑同一轮团队协作——已执行的成员按幂等键复用既有 run，
+//
+//	不重新执行、不重复计费；编排事实不重复写。
+func TestCloudAgentTeamResumesAfterProcessRestart(t *testing.T) {
+	s, db := wiringTestService(t)
+	// 成员 run 由测试自己收尾：不启动真实运行时。
+	s.disablePiRuntime = true
+	// 成员执行器：真实建成员 run（走既有 run 链路）并把它置为终态。
+	// 「重启前跑过一轮」的事实因此落在库里，续跑才有已执行的成员可复用。
+	var mu sync.Mutex
+	executed := 0
+	previous := cloudAgentTeamMemberRunner
+	cloudAgentTeamMemberRunner = func(s *Service, _ context.Context, userID string, parent CloudAgentRequest, parentRunID string, member dramagon.Member, task dramagon.Task) (string, error) {
+		mu.Lock()
+		executed++
+		mu.Unlock()
+		req := cloudAgentTeamMemberRequest(parent, parentRunID, member, task)
+		run, err := s.CreateCloudAgentRun(userID, req, "")
+		if err != nil {
+			return "", err
+		}
+		text := member.ID + " 的结果"
+		if err := completeCloudAgentTeamMemberRun(s, userID, run.ID, text); err != nil {
+			return "", err
+		}
+		return text, nil
+	}
+	t.Cleanup(func() { cloudAgentTeamMemberRunner = previous })
 
-	run, err := s.CreateCloudAgentRun("user", teamTestRequest(), "")
+	run, err := s.CreateCloudAgentRun("user", teamCanvasTestRequest(), "")
 	if err != nil {
 		t.Fatalf("创建团队 run 失败：%v", err)
 	}
-	members, err := s.ResolveTeamMembers(*teamRunConfig())
+	if !s.startCloudAgentTeamRun("user", run.ID) {
+		t.Fatal("带团队配置的 run 必须由团队编排接管")
+	}
+	execution := waitCloudAgentTeamTerminal(t, s, "user", run.ID)
+	if execution.Status != "completed" {
+		t.Fatalf("团队 run 终态 = %q，want completed（failure=%q）", execution.Status, execution.FailureMessage)
+	}
+	mu.Lock()
+	executedBefore := executed
+	mu.Unlock()
+	if executedBefore == 0 {
+		t.Fatal("第一轮没有执行任何成员")
+	}
+	var billsBefore, tasksBefore int64
+	if err := db.Model(&model.BillingOrder{}).Count(&billsBefore).Error; err != nil {
+		t.Fatalf("统计计费单失败：%v", err)
+	}
+	if err := db.Model(&model.Task{}).Where("operation = ?", cloudAgentOperation).Count(&tasksBefore).Error; err != nil {
+		t.Fatalf("统计任务失败：%v", err)
+	}
+
+	// 模拟进程在整轮收尾前重启：父 run 还停在运行中，成员已经跑完。
+	// 已写入的事件保留——续跑不得重复写同一件编排事实。
+	if err := db.Model(&model.CloudAgentExecution{}).Where("id = ?", run.ID).Update("status", "running").Error; err != nil {
+		t.Fatalf("重置父 run 状态失败：%v", err)
+	}
+	members, err := s.ResolveTeamMembers(*teamCanvasRunConfig())
 	if err != nil {
 		t.Fatalf("解析团队成员失败：%v", err)
 	}
-	if err := s.mutateCloudAgentTeamRun("user", run.ID, "", "", []cloudAgentTeamEvent{{kind: "team_started", payload: map[string]any{"text": "已启动"}}}); err != nil {
-		t.Fatalf("写入 team_started 失败：%v", err)
+	if err := s.runCloudAgentTeamSession(context.Background(), "user", run.ID, members); err != nil {
+		t.Fatalf("续跑失败：%v", err)
 	}
-	err = s.runCloudAgentTeamSession(context.Background(), "user", run.ID, members)
-	if err == nil || !strings.Contains(err.Error(), "已启动过") {
-		t.Fatalf("已启动过的团队 run 必须拒绝重跑：%v", err)
+
+	// 续跑不得重新执行已完成的成员。
+	mu.Lock()
+	executedAfter := executed
+	mu.Unlock()
+	if executedAfter != executedBefore {
+		t.Fatalf("续跑重新执行了成员：%d → %d（已完成的成员必须按幂等键复用）", executedBefore, executedAfter)
 	}
-	if len(calls()) != 0 {
-		t.Fatalf("拒绝重跑时不得执行任何成员：%+v", calls())
+	// 续跑不得产生第二笔计费。
+	var billsAfter, tasksAfter int64
+	if err := db.Model(&model.BillingOrder{}).Count(&billsAfter).Error; err != nil {
+		t.Fatalf("统计计费单失败：%v", err)
 	}
-	execution, err := s.repo.CloudAgent("user", run.ID)
+	if err := db.Model(&model.Task{}).Where("operation = ?", cloudAgentOperation).Count(&tasksAfter).Error; err != nil {
+		t.Fatalf("统计任务失败：%v", err)
+	}
+	if billsAfter != billsBefore {
+		t.Fatalf("续跑产生了新的计费单：%d → %d（不得重复计费）", billsBefore, billsAfter)
+	}
+	if tasksAfter != tasksBefore {
+		t.Fatalf("续跑创建了新的 Agent 任务：%d → %d（不得重新起执行）", tasksBefore, tasksAfter)
+	}
+
+	resumed, err := s.repo.CloudAgent("user", run.ID)
 	if err != nil {
-		t.Fatalf("读取 run 失败：%v", err)
+		t.Fatalf("读取父 run 失败：%v", err)
 	}
-	if execution.Status != "failed" {
-		t.Fatalf("拒绝重跑的 run 终态 = %q，want failed", execution.Status)
+	if resumed.Status != "completed" {
+		t.Fatalf("续跑后父 run 终态 = %q，want completed", resumed.Status)
+	}
+	events := teamEvents(t, s, "user", run.ID)
+	if len(eventsOfKind(events, "team_started")) != 1 {
+		t.Fatalf("team_started 不得重复写：%+v", eventsOfKind(events, "team_started"))
+	}
+	if len(eventsOfKind(events, "team_completed")) != 1 {
+		t.Fatalf("team_completed 不得重复写：%+v", eventsOfKind(events, "team_completed"))
+	}
+}
+
+// 8. 成员拿到画布上下文：成员 run 受父 run 委派使用同一块画布（委派标识由服务端推导），
+//
+//	非委派的画布 run 仍然互斥（画布独占语义不被团队模式放宽）。
+func TestCloudAgentTeamMemberRunsOnDelegatedCanvas(t *testing.T) {
+	s, db := wiringTestService(t)
+	// 成员 run 由测试自己收尾：不启动真实运行时。
+	s.disablePiRuntime = true
+	var mu sync.Mutex
+	requests := make([]CloudAgentRequest, 0, 4)
+	previous := cloudAgentTeamMemberRunner
+	cloudAgentTeamMemberRunner = func(s *Service, _ context.Context, userID string, parent CloudAgentRequest, parentRunID string, member dramagon.Member, task dramagon.Task) (string, error) {
+		req := cloudAgentTeamMemberRequest(parent, parentRunID, member, task)
+		mu.Lock()
+		requests = append(requests, req)
+		mu.Unlock()
+		run, err := s.CreateCloudAgentRun(userID, req, "")
+		if err != nil {
+			return "", err
+		}
+		text := member.ID + " 的结果"
+		if err := completeCloudAgentTeamMemberRun(s, userID, run.ID, text); err != nil {
+			return "", err
+		}
+		return text, nil
+	}
+	t.Cleanup(func() { cloudAgentTeamMemberRunner = previous })
+
+	run, err := s.CreateCloudAgentRun("user", teamCanvasTestRequest(), "")
+	if err != nil {
+		t.Fatalf("创建团队 run 失败：%v", err)
+	}
+	// 父 run 占着画布时，非委派的画布 run 仍然被拒（互斥语义不变）。
+	plain := agentTestRequest()
+	plain.IdempotencyKey = "team-canvas-plain-key"
+	if _, err := s.CreateCloudAgentRun("user", plain, ""); err == nil {
+		t.Fatal("非团队路径的画布独占被放宽了")
+	} else {
+		var appErr *AppError
+		if !errors.As(err, &appErr) || appErr.Reason != "canvas_agent_busy" {
+			t.Fatalf("非委派画布 run 的拒绝原因 = %v，want canvas_agent_busy", err)
+		}
+	}
+
+	if !s.startCloudAgentTeamRun("user", run.ID) {
+		t.Fatal("带团队配置的 run 必须由团队编排接管")
+	}
+	execution := waitCloudAgentTeamTerminal(t, s, "user", run.ID)
+	if execution.Status != "completed" {
+		t.Fatalf("团队 run 终态 = %q，want completed（failure=%q）", execution.Status, execution.FailureMessage)
+	}
+
+	mu.Lock()
+	captured := append([]CloudAgentRequest(nil), requests...)
+	mu.Unlock()
+	if len(captured) == 0 {
+		t.Fatal("没有捕获到成员请求")
+	}
+	for _, req := range captured {
+		if req.CanvasID != "agent-canvas" {
+			t.Fatalf("成员 run 必须受委派使用父 run 的画布：canvasId=%q", req.CanvasID)
+		}
+		if len(req.ContextScope) == 0 || req.ContextScope[0] != "canvas" {
+			t.Fatalf("成员 run 必须拿到画布上下文（否则没有画布读写工具）：contextScope=%v", req.ContextScope)
+		}
+		if req.teamDelegationParentID != run.ID {
+			t.Fatalf("委派标识必须由服务端从父 run 推导：%q", req.teamDelegationParentID)
+		}
+	}
+	// 委派标识不是请求体字段：调用方自报无效（请求体里带同名键也拿不到委派）。
+	encoded, err := json.Marshal(map[string]any{"canvasId": "agent-canvas", "prompt": "x", "teamDelegationParentId": run.ID})
+	if err != nil {
+		t.Fatalf("序列化请求失败：%v", err)
+	}
+	var decoded CloudAgentRequest
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("解析请求失败：%v", err)
+	}
+	if decoded.teamDelegationParentID != "" {
+		t.Fatalf("调用方自报的委派身份不得被接受：%q", decoded.teamDelegationParentID)
+	}
+	// 成员 run 真的落在同一块画布上。
+	memberRunID := cloudAgentID("user", cloudAgentTeamMemberIdempotencyKey(run.ID, "manager", cloudAgentTeamRootTaskID(run.ID)))
+	task, err := s.repo.TaskForUser("user", memberRunID)
+	if err != nil {
+		t.Fatalf("读取成员 run 失败：%v", err)
+	}
+	if task.ProjectID != "agent-canvas" {
+		t.Fatalf("成员 run 必须绑定父 run 的画布：projectId=%q", task.ProjectID)
+	}
+	var canvasTasks int64
+	if err := db.Model(&model.Task{}).Where("operation = ? AND project_id = ?", cloudAgentOperation, "agent-canvas").Count(&canvasTasks).Error; err != nil {
+		t.Fatalf("统计画布上的 Agent 任务失败：%v", err)
+	}
+	if canvasTasks < 3 {
+		t.Fatalf("画布上应有父 run 与两个成员 run，实际 %d 个", canvasTasks)
+	}
+}
+
+// 9. 多 worker：两个 worker 各自执行一轮，任务板上有两条子任务，整轮如实收口。
+func TestCloudAgentTeamMultipleWorkersExecute(t *testing.T) {
+	s, _ := wiringTestService(t)
+	calls := withFakeTeamMemberRunner(t, map[string]string{
+		"manager":   "派给每个 worker 的活",
+		"worker-a":  "worker-a 干完了",
+		"worker-b":  "worker-b 干完了",
+	}, nil)
+
+	run, err := s.CreateCloudAgentRun("user", multiWorkerTestRequest(), "")
+	if err != nil {
+		t.Fatalf("创建多 worker 团队 run 失败：%v", err)
+	}
+	if !s.startCloudAgentTeamRun("user", run.ID) {
+		t.Fatal("带团队配置的 run 必须由团队编排接管")
+	}
+	execution := waitCloudAgentTeamTerminal(t, s, "user", run.ID)
+	if execution.Status != "completed" {
+		t.Fatalf("团队 run 终态 = %q，want completed（failure=%q）", execution.Status, execution.FailureMessage)
+	}
+	recorded := calls()
+	if len(recorded) != 3 {
+		t.Fatalf("成员执行次数 = %d，want 3（manager + 两个 worker）：%+v", len(recorded), recorded)
+	}
+	events := teamEvents(t, s, "user", run.ID)
+	completed := eventsOfKind(events, "team_completed")
+	if len(completed) != 1 {
+		t.Fatalf("应恰好有一条 team_completed 事件：%+v", events)
+	}
+	board, _ := completed[0].Payload["board"].([]any)
+	if len(board) != 2 {
+		t.Fatalf("任务板应有两个 worker 各一条子任务：%+v", completed[0].Payload["board"])
+	}
+	assignees := map[string]bool{}
+	for _, item := range board {
+		task, _ := item.(map[string]any)
+		if task["status"] != string(dramagon.TaskDone) {
+			t.Fatalf("子任务状态应为 done：%+v", task)
+		}
+		assignees[fmt.Sprint(task["assignee"])] = true
+	}
+	if !assignees["worker-a"] || !assignees["worker-b"] {
+		t.Fatalf("两个 worker 的子任务都应在板上：%+v", completed[0].Payload["board"])
 	}
 }
