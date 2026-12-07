@@ -137,7 +137,6 @@ export default function AgentRuntimesPage() {
 
             {/* 设置进抽屉：页面不滚、不动，窄屏从底部升起。 */}
             <AdminDrawer
-                detail
                 open={Boolean(opened)}
                 title={opened ? opened.displayName : "执行 Agent"}
                 onClose={() => setOpenKey("")}

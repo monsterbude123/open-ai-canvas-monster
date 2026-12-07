@@ -233,7 +233,7 @@ export default function SystemChannelApiKeyPage() {
             </div>
 
             {/* 明细进抽屉：页面不滚、不动。 */}
-            <AdminDrawer detail open={Boolean(detail)} title={detail ? detail.label || "未命名" : "渠道 API Key"} onClose={() => setDetailKey("")}>
+            <AdminDrawer open={Boolean(detail)} title={detail ? detail.label || "未命名" : "渠道 API Key"} onClose={() => setDetailKey("")}>
                 {detail ? (
                     <div className="flex flex-col gap-4">
                         <div className="flex items-center gap-2">

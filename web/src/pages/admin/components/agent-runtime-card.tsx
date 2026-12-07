@@ -13,7 +13,7 @@ export type AgentRuntimeChannelOption = { id: string; name: string; models: stri
  * 清单行的栅格：窄屏只留「执行体 + 状态 + 启用」，宽屏才铺开「还差什么 / 绑定渠道」。
  * 表头与数据行用同一份栅格，两边永远对齐。
  */
-export const AGENT_RUNTIME_ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,1.5fr)_92px_minmax(0,1.5fr)_120px_92px]";
+export const AGENT_RUNTIME_ROW_GRID = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,0.9fr)_92px_minmax(0,2.2fr)_120px_92px]";
 
 /**
  * 一个执行 Agent 的状态：一行说清，不再用一排徽章。
