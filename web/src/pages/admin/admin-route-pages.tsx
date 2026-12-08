@@ -1,12 +1,14 @@
 import { Button } from "antd";
-import { Plus, Settings2, UserRoundCog } from "lucide-react";
+import { Plus, RefreshCw, Settings2, UserRoundCog } from "lucide-react";
 import { lazy, useState } from "react";
 
 import { useAdminContext } from "./admin-context";
 import { AdminPageFrame } from "./components/admin-shell";
 import { readAnnouncementPendingReview } from "./components/admin-announcement-safety";
 import { BillingAutoRefundToggle } from "./components/billing-auto-refund-toggle";
-import { AdminSegmented } from "./ui/controls";
+import { AdminStatusBadge } from "./components/admin-ui";
+import { AdminSegmented, AdminTooltip } from "./ui/controls";
+import type { FeatureAvailabilityStatus } from "./components/feature-availability-panel";
 
 const AnalyticsPanel = lazy(() => import("./components/analytics-panel"));
 const AdminAnnouncementsPanel = lazy(() => import("./components/admin-announcements-panel"));
@@ -115,9 +117,31 @@ export function EmailSettingsPage() {
 }
 
 export function FeatureAvailabilityPage() {
+    const [status, setStatus] = useState<FeatureAvailabilityStatus | null>(null);
     return (
-        <AdminPageFrame title="功能开放" description="决定前台用户能看到和使用哪些功能" scroll>
-            <FeatureAvailabilityPanel />
+        <AdminPageFrame
+            title="功能开放"
+            description="决定前台用户能看到和使用哪些功能"
+            scroll
+            actions={
+                <div className="admin-feature-head-status" aria-live="polite">
+                    <AdminStatusBadge label={`${status?.openCount ?? 0} / ${status?.total ?? 0} 已开放`} tone="neutral" />
+                    {status?.partialCount ? <AdminStatusBadge label={`${status.partialCount} 项缺少依赖`} tone="warning" /> : null}
+                    <AdminTooltip title="重新读取当前功能状态">
+                        <button
+                            type="button"
+                            className="admin-icon-button shrink-0"
+                            aria-label="刷新状态"
+                            disabled={!status || status.saving || status.refreshing}
+                            onClick={() => status?.refresh()}
+                        >
+                            <RefreshCw className={status?.refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
+                        </button>
+                    </AdminTooltip>
+                </div>
+            }
+        >
+            <FeatureAvailabilityPanel onStatusChange={setStatus} />
         </AdminPageFrame>
     );
 }

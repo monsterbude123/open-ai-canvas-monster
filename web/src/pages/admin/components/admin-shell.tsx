@@ -360,7 +360,12 @@ export function AdminPageFrame({
                                 ) : null}
                                 <h1 className="admin-page-title truncate">{title}</h1>
                             </nav>
-                            {description ? <p className="admin-page-description">{description}</p> : null}
+                            {description ? (
+                                /* 说明只有一个元素：宽屏独占标题下一行；窄屏由 CSS 收成
+                                   面包屑那一行的次级文字（不重复渲染，读屏器只念一次）。
+                                   依据知识库《专注界面元素草图》：每状态只呈现该状态该有的元素。 */
+                                <p className="admin-page-description">{description}</p>
+                            ) : null}
                         </div>
                     </div>
                     <div className="admin-page-actions flex shrink-0 flex-wrap items-center">

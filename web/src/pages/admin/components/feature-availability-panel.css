@@ -10,22 +10,26 @@
     padding-bottom: var(--space-6);
 }
 
-[data-admin-root] .afp .admin-feature-command-bar {
-    gap: var(--space-3);
-}
-
-[data-admin-root] .afp-command-copy {
+/* 页头状态区（计数 + 刷新）：宽屏在页头右侧，窄屏并进标题行。 */
+[data-admin-root] .admin-feature-head-status {
     display: flex;
-    min-width: 0;
-    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
 }
 
-[data-admin-root] .afp-command-copy strong {
-    color: var(--admin-text);
-    font-size: 12px;
-    font-weight: 600;
+@media (max-width: 767px) {
+    [data-admin-root] .admin-feature-head-status {
+        gap: 6px;
+    }
+
+    [data-admin-root] .admin-feature-head-status :is(.ant-tag, [class*="badge"]) {
+        font-size: 11px;
+    }
+}
+
+/* 加载态骨架条：读配置期间的占位（不是命令条——命令条已并进页头）。 */
+[data-admin-root] .afp-loading-bar {
+    gap: var(--space-3);
 }
 
 /* 分组面板：只有一层表面，行之间用细线分隔。 */

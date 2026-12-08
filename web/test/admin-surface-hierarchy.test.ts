@@ -162,3 +162,58 @@ test("功能开放：一屏放下：分组不占说明行、行高收紧", () =>
     assert.ok(!rowBlock.includes("var(--space-3) var(--space-4)"), "行上下内边距别用 space-3（行高会超一屏）");
     assert.ok(rowBlock.includes("var(--space-1) var(--space-4)"), "行内边距收紧到 space-1");
 });
+
+// —— 窄屏页头收敛（方向 A）——
+// 真机点验发现的问题（用户截图）：手机端顶部 159px 全是控件与说明、零条实际功能，
+// 与下面「每行都有内容有状态」的行相比显得过于单调（用户原话：「像秃顶」）。
+// 依据知识库《专注界面元素草图》「每状态只呈现该状态该有的元素」、
+// 《同批界面横向对照》「按使用频率决定显示与收起」「控件分区而非平铺」。
+test("窄屏页头收敛：说明不独占一行、桌面专属控件不常驻", () => {
+    const shell = readSource("pages/admin/components/admin-shell.tsx");
+    const adminCss = readSource("styles/admin-ui.css");
+
+    // 说明只有一个元素（不能渲染两份给读屏器念两遍）。
+    const descCount = (shell.match(/admin-page-description/g) || []).length;
+    assert.equal(descCount, 1, "页头说明只能有一个元素，不能宽屏窄屏各渲染一份");
+
+    // 窄屏：说明压成一行次级文字，不独占一行。
+    const narrow = adminCss.slice(adminCss.indexOf("@media (max-width: 767px)"), adminCss.indexOf("@media (max-width: 767px)") + 1600);
+    assert.ok(narrow.includes(".admin-page-description"), "窄屏必须给说明定窄屏形态");
+    assert.ok(narrow.includes("-webkit-line-clamp: 1"), "窄屏说明压成一行，别撑出第二行");
+
+    // 窄屏：密度按钮是桌面概念（窄屏本来就是紧凑行距），不该常驻。
+    // 规则写在唯一源处（admin-chrome.css，与基础规则同处），否则会被后加载的样式盖掉。
+    const chromeCss = readSource("pages/admin/theme/admin-chrome.css");
+    const densityNarrow = chromeCss.slice(chromeCss.indexOf("@media (max-width: 767px)"), chromeCss.indexOf("@media (max-width: 767px)") + 600);
+    assert.ok(densityNarrow.includes(".admin-density-toggle"), "窄屏要给密度按钮定隐藏规则");
+    assert.ok(/admin-density-toggle\s*\{[^}]*display:\s*none/.test(densityNarrow), "窄屏隐藏密度按钮");
+
+    // 窄屏：页头横排（标题 + 计数/刷新同一行），不再竖排成两层。
+    assert.ok(/admin-page-header\s*\{[^}]*flex-direction:\s*row/.test(narrow), "窄屏页头要横排，别让计数另起一行");
+    assert.ok(narrow.includes(".admin-page-actions"), "窄屏要给状态区定同行规则");
+    assert.ok(/admin-page-actions\s*\{[^}]*flex-wrap:\s*nowrap/.test(narrow), "窄屏状态区不换行");
+
+    // 窄屏：面包屑前缀（分组名 + 分隔符）隐藏——标题已是页面名，前缀冗余。
+    assert.ok(/admin-page-location-section:first-child/.test(chromeCss), "窄屏要隐藏面包屑前缀");
+});
+
+test("功能开放的计数与刷新并进页头，页内不再堆说明行", () => {
+    // 命令条从面板里移走：计数与刷新由页头 actions 槽位渲染。
+    assert.ok(!FEATURE_PANEL.includes("admin-feature-command-bar"), "页内不再单独摆命令条");
+    assert.ok(FEATURE_PANEL.includes("onStatusChange"), "面板必须把状态摘要上报给页头");
+    // 页头槽位确实渲染了计数与刷新（页头状态区在页面文件里，不在面板里）。
+    const routes = readSource("pages/admin/admin-route-pages.tsx");
+    assert.ok(routes.includes("admin-feature-head-status"), "页头 actions 槽位渲染状态区");
+    assert.ok(routes.includes("已开放"), "页头要显示已开放计数");
+    assert.ok(routes.includes('aria-label="刷新状态"'), "页头要留刷新入口");
+});
+
+test("面板的 hook 无条件调用：上报用的 effect 排在提前 return 之前", () => {
+    // 反例（真出过）：上报用的 useEffect 排在「加载中/读不到」的提前 return 之后，
+    // 加载态渲染的 hook 数量与就绪态不一致 → React error #310（页面整页白屏）。
+    const reportAt = FEATURE_PANEL.indexOf("onStatusChange?.({");
+    assert.ok(reportAt > 0, "没找到上报 effect");
+    const earlyReturnAt = FEATURE_PANEL.indexOf("if (loading && !draftFeatures)");
+    assert.ok(earlyReturnAt > 0, "没找到加载态的提前 return");
+    assert.ok(reportAt < earlyReturnAt, "上报 effect 必须排在所有提前 return 之前（hook 顺序不能随渲染状态变）");
+});

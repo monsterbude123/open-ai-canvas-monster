@@ -255,7 +255,17 @@ function focusFeatureRow(key: FeatureKey) {
     row.querySelector<HTMLButtonElement>("button[role='switch']")?.focus({ preventScroll: true });
 }
 
-export default function FeatureAvailabilityPanel() {
+/** 面板上报给页头的状态摘要：页头据此渲染「计数 + 刷新」，窄屏顶部不再堆说明行。 */
+export type FeatureAvailabilityStatus = {
+    openCount: number;
+    total: number;
+    partialCount: number;
+    saving: boolean;
+    refreshing: boolean;
+    refresh: () => void;
+};
+
+export default function FeatureAvailabilityPanel({ onStatusChange }: { onStatusChange?: (status: FeatureAvailabilityStatus) => void }) {
     const { message, modal } = App.useApp();
     const setGlobalFeatures = useUserStore((state) => state.setFeatures);
     const [savedFeatures, setSavedFeatures] = useState<FeatureAvailability | null>(null);
@@ -359,10 +369,28 @@ export default function FeatureAvailabilityPanel() {
         void setFeature(key, enabled);
     };
 
+    // 状态摘要上报给页头（页头 actions 槽位渲染）：窄屏时顶部只留标题 + 计数 + 刷新，
+    // 「切换即保存」这类解释性文案不再单独占一行（知识库《专注界面元素草图》：
+    // 每状态只呈现该状态该有的元素）。
+    // hook 必须无条件调用：这个 effect 要排在下面两个提前 return 之前，
+    // 否则加载态渲染的 hook 数量与就绪态不一致（React error #310）。
+    const reportedOpenCount = draftFeatures ? allFeatureRows.filter((row) => rowState(draftFeatures, row) === "on" || rowState(draftFeatures, row) === "partial").length : 0;
+    const reportedPartialCount = draftFeatures ? allFeatureRows.filter((row) => rowState(draftFeatures, row) === "partial").length : 0;
+    useEffect(() => {
+        onStatusChange?.({
+            openCount: reportedOpenCount,
+            total: allFeatureRows.length,
+            partialCount: reportedPartialCount,
+            saving,
+            refreshing,
+            refresh: () => void load(false, true),
+        });
+    }, [onStatusChange, reportedOpenCount, reportedPartialCount, saving, refreshing, load]);
+
     if (loading && !draftFeatures) {
         return (
             <div className="admin-settings-stack admin-feature-availability afp" aria-label="正在读取功能开放配置" role="status">
-                <div className="admin-feature-command-bar">
+                <div className="afp-loading-bar">
                     <Skeleton active title={{ width: 180 }} paragraph={false} />
                 </div>
                 {Array.from({ length: 3 }).map((_, index) => (
@@ -400,18 +428,6 @@ export default function FeatureAvailabilityPanel() {
 
     return (
         <div className="admin-settings-stack admin-feature-availability afp">
-            <div className="admin-feature-command-bar">
-                <div className="afp-command-copy" aria-live="polite">
-                    <strong>{saving ? "正在保存…" : "切换即保存，前台立即生效"}</strong>
-                    <AdminStatusBadge label={`${openCount} / ${allFeatureRows.length} 已开放`} tone="neutral" />
-                    {partialCount ? <AdminStatusBadge label={`${partialCount} 项缺少依赖`} tone="warning" /> : null}
-                    {!savedFeatures.configured ? <AdminStatusBadge label="系统默认" tone="neutral" /> : null}
-                </div>
-                <Button icon={<RefreshCw className="size-4" />} loading={refreshing} disabled={saving} onClick={() => void load(false, true)}>
-                    刷新状态
-                </Button>
-            </div>
-
             {loadError || saveError ? (
                 <div className="admin-feature-inline-alert" role="alert">
                     <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
