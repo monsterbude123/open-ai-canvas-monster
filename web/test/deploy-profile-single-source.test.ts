@@ -140,7 +140,9 @@ test("功能开放卡片：本档位未装载的域显示「本档位未装载�
     assert.ok(groupCountBlock.includes('state !== "notLoaded"'), "分组计数同样排除未装载的行");
     assert.ok(groupCountBlock.includes('state !== "blocked"'), "分组计数仍然排除被上级挡住的行");
 
-    const switchBlock = panel.slice(panel.indexOf("<Switch"), panel.indexOf("onChange={(checked) => onChange(row.key, checked)}"));
-    assert.ok(switchBlock.includes('state !== "notLoaded"'), "未装载的开关按关闭显示");
-    assert.ok(switchBlock.includes('state === "notLoaded"'), "未装载的开关不可点（改了也不生效）");
+    // 未装载 / 被上级挡住的行**不摆开关**：改了也不生效，给一个点不动的控件只会让人反复试。
+    const switchableLine = panel.split("\n").find((line) => line.includes("const switchable")) ?? "";
+    assert.ok(switchableLine.includes('state !== "notLoaded"'), "未装载的行不摆开关");
+    assert.ok(switchableLine.includes('state !== "blocked"'), "被上级挡住的行不摆开关");
+    assert.ok(panel.includes("{switchable ? ("), "开关必须被这个守卫包起来");
 });

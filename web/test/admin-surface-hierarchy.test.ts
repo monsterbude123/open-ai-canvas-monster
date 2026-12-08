@@ -32,6 +32,7 @@ const readSource = (relative: string) => readFileSync(join(SRC_ROOT, relative), 
 const RUNTIME_CARD = readSource("pages/admin/components/agent-runtime-card.tsx");
 const RUNTIME_PAGE = readSource("pages/admin/agent-runtimes-page.tsx");
 const API_KEY_PAGE = readSource("pages/admin/settings/system-channel-api-key-page.tsx");
+const FEATURE_PANEL = readSource("pages/admin/components/feature-availability-panel.tsx");
 
 /** 清单行那段源码（到详情组件之前）：行里有什么，判据就看什么。 */
 function rowSource() {
@@ -113,4 +114,40 @@ test("窄屏不靠固定宽度排版", () => {
     assert.ok(!/style=\{\{[^}]*width:\s*\d{3,}/.test(RUNTIME_CARD + API_KEY_PAGE), "不要写死几百像素的宽度，窄屏会挤爆");
     assert.ok(RUNTIME_CARD.includes("truncate"), "长文本要能截断而不是撑破");
     assert.ok(RUNTIME_CARD.includes("md:grid-cols-"), "清单要按断点折行：窄屏两列、宽屏五列");
+});
+
+// —— 功能开放页（/admin/settings/features）——
+// 真机点验发现的问题（用户截图）：一行三四个同权重标记（状态胶囊 + 橙色警告整行 + 灰开关 +
+// 位置胶囊 + 描述），8 行里 6 行重复同一句「本档位未装载该模块，需换部署档位才能开放」，
+// 每行 3–4 行文字 → 页面自己越滚越长。
+// 改法（按「清单一屏放下、细节进抽屉」）：行内只留名称 + 前台位置 + 状态 + 开关，
+// 说明 / 依赖明细 / 配置链接收进抽屉；不适用就不摆开关。
+test("功能开放：一行一事实，重复的警告整行不再摊在行里", () => {
+    const rowBlock = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("function FeatureRowView"), FEATURE_PANEL.indexOf("function FeatureDetailDrawer"));
+    assert.ok(rowBlock.length > 0, "没解析出行视图源码，判据本身失效");
+    // 行内不再有「未装载 / 缺依赖」的橙色警告整行（同一事实已由状态胶囊表达）。
+    assert.ok(!rowBlock.includes("afp-row-warning"), "警告整行必须搬进抽屉，别在行里再说一遍");
+    // 行的说明文字（description）不在行内，只在抽屉里。
+    assert.ok(!rowBlock.includes("row.description"), "行内不摊说明文字");
+    assert.ok(FEATURE_PANEL.includes("afp-detail-desc"), "说明文字进抽屉");
+});
+
+test("功能开放：不适用就不摆开关（未装载 / 上级未开启的行不给开关）", () => {
+    const rowBlock = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("function FeatureRowView"), FEATURE_PANEL.indexOf("function FeatureDetailDrawer"));
+    assert.ok(rowBlock.includes("const switchable = state !== \"blocked\" && state !== \"notLoaded\";"), "开关必须被「这一行真的能改」守卫");
+    assert.ok(rowBlock.includes("{switchable ? ("), "不可改的行不摆开关");
+    assert.ok(rowBlock.includes("disabled={savingKey !== null}"), "开关的禁用只跟保存中状态走");
+});
+
+test("功能开放：细节进抽屉，页面本身不摊开", () => {
+    assert.ok(FEATURE_PANEL.includes("AdminDrawer"), "行详情必须进抽屉");
+    const drawerBlock = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("function FeatureDetailDrawer"));
+    assert.ok(drawerBlock.includes("row.description"), "说明文字在抽屉里");
+    assert.ok(drawerBlock.includes("featureRowLink(row, state)"), "配置链接在抽屉里");
+    assert.ok(drawerBlock.includes("afp-row-warning"), "未装载说明与依赖明细在抽屉里");
+    // 前台位置不再用胶囊造型（不可点的胶囊会让人以为能点）。
+    const css = readSource("pages/admin/components/feature-availability-panel.css");
+    const locationBlock = css.slice(css.indexOf(".afp-location {"), css.indexOf(".afp-location {") + 400);
+    assert.ok(!locationBlock.includes("border-radius"), "前台位置改成次级文字，不做胶囊");
+    assert.ok(locationBlock.includes("afp-text-muted") || locationBlock.includes("text-muted"), "前台位置用次级文字色");
 });

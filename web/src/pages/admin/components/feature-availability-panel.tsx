@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { App, Button, Skeleton } from "antd";
 import { Switch } from "@/pages/admin/ui/controls";
+import { AdminDrawer } from "@/pages/admin/ui/overlays";
 import { AlertTriangle, ArrowUpRight, Boxes, Clapperboard, Coins, CornerDownRight, History, ImageIcon, MonitorCog, PlugZap, Quote, RadioTower, RefreshCw, ShieldCheck, ShoppingBag, SlidersHorizontal, Video, Wallet } from "lucide-react";
 
 import { Link } from "react-router";
@@ -264,6 +265,7 @@ export default function FeatureAvailabilityPanel() {
     const [savingKey, setSavingKey] = useState<FeatureKey | null>(null);
     const [loadError, setLoadError] = useState("");
     const [saveError, setSaveError] = useState("");
+    const [detailRow, setDetailRow] = useState<FeatureRow | null>(null);
     const requestVersionRef = useRef(0);
     const saving = savingKey !== null;
 
@@ -432,15 +434,15 @@ export default function FeatureAvailabilityPanel() {
                                 <h2 id={`afp-group-${group.id}`}>{group.title}</h2>
                                 <p>{group.description}</p>
                             </div>
-                            <AdminStatusBadge label={`${enabled} / ${rows.length} 已开放`} tone={enabled === rows.length ? "success" : "neutral"} />
+                            <AdminStatusBadge label={`${enabled} / ${rows.length}`} tone={enabled === rows.length ? "success" : "neutral"} />
                         </header>
                         <div className="afp-list">
                             {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving} onChange={requestFeatureChange} /> : null}
                             {group.rows.map((row) => (
                                 <div key={row.key} className="afp-tree">
-                                    <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} />
+                                    <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} />
                                     {row.children?.map((child) => (
-                                        <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} nested />
+                                        <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} nested />
                                     ))}
                                 </div>
                             ))}
@@ -448,11 +450,27 @@ export default function FeatureAvailabilityPanel() {
                     </section>
                 );
             })}
+
+            <FeatureDetailDrawer row={detailRow} draft={draftFeatures} open={Boolean(detailRow)} onClose={() => setDetailRow(null)} />
         </div>
     );
 }
 
-function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { row: FeatureRow; draft: FeatureAvailability; savingKey: FeatureKey | null; onChange: (key: FeatureKey, enabled: boolean) => void; nested?: boolean }) {
+function FeatureRowView({
+    row,
+    draft,
+    savingKey,
+    onChange,
+    onOpenDetail,
+    nested = false,
+}: {
+    row: FeatureRow;
+    draft: FeatureAvailability;
+    savingKey: FeatureKey | null;
+    onChange: (key: FeatureKey, enabled: boolean) => void;
+    onOpenDetail: (row: FeatureRow) => void;
+    nested?: boolean;
+}) {
     const state = rowState(draft, row);
     const parentKey = parentByKey.get(row.key);
     const parentTitle = parentKey ? featureByKey.get(parentKey)?.title : "";
@@ -469,53 +487,88 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
         ) : (
             <AdminStatusBadge label="已关闭" tone="neutral" />
         );
+    // 开关只在「这一行真的能改」时才摆：本档位未装载 / 上级未开启的行改了也不生效，
+    // 摆一个点不动的开关只会让人反复试。
+    const switchable = state !== "blocked" && state !== "notLoaded";
 
     return (
         <article id={rowDomId(row.key)} className={cn("afp-row", nested && "is-nested", state === "off" && "is-off", state === "blocked" && "is-blocked")}>
-            <div className="afp-row-main">
+            <button type="button" className="afp-row-main afp-row-open" onClick={() => onOpenDetail(row)} aria-label={`${row.title}：查看说明`}>
                 {nested ? <CornerDownRight className="afp-row-branch size-4" aria-hidden="true" /> : null}
                 <span className="afp-row-icon">{row.icon}</span>
-                <div className="afp-row-copy">
-                    <div className="afp-row-title">
+                <span className="afp-row-copy">
+                    <span className="afp-row-title">
                         <strong>{row.title}</strong>
                         <span className="afp-location">{row.location}</span>
-                    </div>
-                    <p>
-                        {row.description}
-                        {featureRowLink(row, state)}
-                    </p>
-                    {state === "notLoaded" ? (
-                        <p className="afp-row-warning">
-                            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>本档位未装载该模块，需换部署档位才能开放</span>
-                        </p>
-                    ) : null}
-                    {missing.map((requirement) => (
-                        <p key={requirement.key} className="afp-row-warning">
-                            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>
-                                <button type="button" className="afp-dep-link" onClick={() => focusFeatureRow(requirement.key)}>
-                                    {featureByKey.get(requirement.key)?.title}
-                                </button>
-                                未开启，{requirement.effect}
-                            </span>
-                        </p>
-                    ))}
-                </div>
-            </div>
+                    </span>
+                </span>
+            </button>
             <div className="afp-row-control">
                 {badge}
-                <Switch
-                    // 上级关闭时子开关不生效，按关闭显示；保存的值不变，上级重新开启后恢复。
-                    // 本档位未装载的模块同样按关闭显示且不可点：改了也不生效。
-                    checked={state !== "blocked" && state !== "notLoaded" && draft[row.key]}
-                    loading={savingKey === row.key}
-                    disabled={savingKey !== null || state === "blocked" || state === "notLoaded"}
-                    onChange={(checked) => onChange(row.key, checked)}
-                    aria-label={`${row.title}，切换后立即保存`}
-                />
+                {switchable ? (
+                    <Switch
+                        // 上级关闭时子开关不生效，按关闭显示；保存的值不变，上级重新开启后恢复。
+                        checked={draft[row.key]}
+                        loading={savingKey === row.key}
+                        disabled={savingKey !== null}
+                        onChange={(checked) => onChange(row.key, checked)}
+                        aria-label={`${row.title}，切换后立即保存`}
+                    />
+                ) : null}
             </div>
         </article>
+    );
+}
+
+/** 行详情抽屉：说明、依赖明细与配置链接都收在这里，行内只留扫读信息。 */
+function FeatureDetailDrawer({ row, draft, open, onClose }: { row: FeatureRow | null; draft: FeatureAvailability; open: boolean; onClose: () => void }) {
+    if (!row) return null;
+    const state = rowState(draft, row);
+    const parentKey = parentByKey.get(row.key);
+    const parentTitle = parentKey ? featureByKey.get(parentKey)?.title : "";
+    const missing = state === "partial" ? unmetRequirements(draft, row) : [];
+
+    return (
+        <AdminDrawer open={open} onClose={onClose} title={row.title} extra="改动即时保存">
+            <div className="afp-detail">
+                <div className="afp-detail-head">
+                    <AdminStatusBadge
+                        label={
+                            state === "on"
+                                ? "已开放"
+                                : state === "partial"
+                                  ? "缺少依赖"
+                                  : state === "blocked"
+                                    ? `需先开启${parentTitle}`
+                                    : state === "notLoaded"
+                                      ? "本档位未装载"
+                                      : "已关闭"
+                        }
+                        tone={state === "on" ? "success" : state === "partial" ? "warning" : "neutral"}
+                    />
+                    <span className="afp-location">{row.location}</span>
+                </div>
+                <p className="afp-detail-desc">{row.description}</p>
+                {featureRowLink(row, state)}
+                {state === "notLoaded" ? (
+                    <p className="afp-row-warning">
+                        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>本档位未装载该模块，需换部署档位才能开放</span>
+                    </p>
+                ) : null}
+                {missing.map((requirement) => (
+                    <p key={requirement.key} className="afp-row-warning">
+                        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                            <button type="button" className="afp-dep-link" onClick={() => focusFeatureRow(requirement.key)}>
+                                {featureByKey.get(requirement.key)?.title}
+                            </button>
+                            未开启，{requirement.effect}
+                        </span>
+                    </p>
+                ))}
+            </div>
+        </AdminDrawer>
     );
 }
 
@@ -526,23 +579,16 @@ function ModelSourceRow({ draft, saving, onChange }: { draft: FeatureAvailabilit
     ];
     return (
         <article id={rowDomId("frontendModelsEnabled")} className="afp-row">
-            <div className="afp-row-main">
+            <div className="afp-row-main afp-row-plain">
                 <span className="afp-row-icon">
                     <Boxes className="size-4" aria-hidden="true" />
                 </span>
-                <div className="afp-row-copy">
-                    <div className="afp-row-title">
+                <span className="afp-row-copy">
+                    <span className="afp-row-title">
                         <strong>模型来源</strong>
                         <span className="afp-location">所有模型选择器</span>
-                    </div>
-                    <p>
-                        {draft.frontendModelsEnabled ? "用户只看到前台模型目录中整理过的模型。" : "用户直接选择系统渠道中启用的模型。"}
-                        <Link to="/admin/models" className="afp-link">
-                            配置前台模型
-                            <ArrowUpRight className="size-3" aria-hidden="true" />
-                        </Link>
-                    </p>
-                </div>
+                    </span>
+                </span>
             </div>
             <div className="afp-row-control">
                 <div className="afp-source" role="radiogroup" aria-label="选择用户模型来源">
@@ -560,6 +606,10 @@ function ModelSourceRow({ draft, saving, onChange }: { draft: FeatureAvailabilit
                         </button>
                     ))}
                 </div>
+                <Link to="/admin/models" className="afp-link">
+                    配置前台模型
+                    <ArrowUpRight className="size-3" aria-hidden="true" />
+                </Link>
             </div>
         </article>
     );
