@@ -26,6 +26,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { buildDependencyTree, type FeatureRow } from "../src/pages/admin/components/feature-availability-panel.tsx";
+
 const SRC_ROOT = fileURLToPath(new URL("../src", import.meta.url));
 const readSource = (relative: string) => readFileSync(join(SRC_ROOT, relative), "utf8");
 
@@ -147,7 +149,7 @@ test("功能开放：细节进抽屉，页面本身不摊开", () => {
     assert.ok(drawerBlock.includes("afp-row-warning"), "未装载说明与依赖明细在抽屉里");
     // 前台位置不再用胶囊造型（不可点的胶囊会让人以为能点）。
     const css = readSource("pages/admin/components/feature-availability-panel.css");
-    const locationBlock = css.slice(css.indexOf(".afp-location {"), css.indexOf(".afp-location {") + 400);
+    const locationBlock = css.slice(css.indexOf(".afp-location {"), css.indexOf(".afp-location {") + 400).split("}")[0];
     assert.ok(!locationBlock.includes("border-radius"), "前台位置改成次级文字，不做胶囊");
     assert.ok(locationBlock.includes("afp-text-muted") || locationBlock.includes("text-muted"), "前台位置用次级文字色");
 });
@@ -216,4 +218,78 @@ test("面板的 hook 无条件调用：上报用的 effect 排在提前 return �
     const earlyReturnAt = FEATURE_PANEL.indexOf("if (loading && !draftFeatures)");
     assert.ok(earlyReturnAt > 0, "没找到加载态的提前 return");
     assert.ok(reportAt < earlyReturnAt, "上报 effect 必须排在所有提前 return 之前（hook 顺序不能随渲染状态变）");
+});
+
+// —— 依赖关系驱动的两种视图 ——
+// 需求：功能开放页按「模块之间的直接依赖关系」重新设计，并提供两种可切换的视图：
+//   依赖视图（树 + 类型标签）与分组视图（分组 + 依赖标签）。
+// 不变量：依赖关系必须来自各功能自己声明的 requires / children，渲染层不得另立一份表。
+test("依赖树从各功能自己声明的依赖推导，不在渲染层另立依赖表", () => {
+    assert.ok(FEATURE_PANEL.includes("export function buildDependencyTree"), "必须导出依赖树推导函数（可被门禁直接验证）");
+    // 只取函数体（到下一个顶层 function 为止），别把后面的功能声明算进来。
+    const treeStart = FEATURE_PANEL.indexOf("export function buildDependencyTree");
+    const treeEnd = FEATURE_PANEL.indexOf("\nfunction ", treeStart);
+    const treeBlock = FEATURE_PANEL.slice(treeStart, treeEnd > 0 ? treeEnd : undefined);
+    // 树只能读 row.requires / row.children / parentByKey，不得写死具体功能名。
+    assert.ok(treeBlock.includes("row.requires"), "依赖树读各功能声明的 requires");
+    assert.ok(treeBlock.includes("row.children"), "依赖树读各功能声明的子开关");
+    for (const hardcoded of ["teamsEnabled", "ecommerceEnabled", "creditsEnabled", "imageWorkbenchEnabled", "videoWorkbenchEnabled", "ecommerceVideoEnabled"]) {
+        assert.ok(!treeBlock.includes(hardcoded), `依赖树不得写死 ${hardcoded}（依赖关系要来自声明）`);
+    }
+    // 渲染层同样不得写死依赖。
+    const renderStart = FEATURE_PANEL.indexOf("function FeatureRowView");
+    const renderEnd = FEATURE_PANEL.indexOf("\nfunction ", renderStart + 10);
+    const renderBlock = FEATURE_PANEL.slice(renderStart, renderEnd > 0 ? renderEnd : undefined);
+    for (const hardcoded of ["teamsEnabled", "ecommerceEnabled", "creditsEnabled", "imageWorkbenchEnabled", "videoWorkbenchEnabled"]) {
+        assert.ok(!renderBlock.includes(hardcoded), `行渲染不得写死 ${hardcoded}`);
+    }
+});
+
+test("功能开放有两种可切换的视图：依赖视图（树+类型标签）与分组视图（分组+依赖标签）", () => {
+    // 视图切换由页面持有（与 Agent 记忆页的视图切换同一模式）。
+    const routes = readSource("pages/admin/admin-route-pages.tsx");
+    assert.ok(routes.includes("AdminSegmented<FeatureView>"), "页头要有视图切换控件");
+    assert.ok(routes.includes('value: "dependency"'), "提供依赖视图");
+    assert.ok(routes.includes('value: "group"'), "提供分组视图");
+    assert.ok(routes.includes("view={view}"), "视图状态要传给面板");
+    // 两种视图各自带对方缺的那类信息。
+    assert.ok(FEATURE_PANEL.includes("afp-type-label"), "依赖视图要标类型");
+    assert.ok(FEATURE_PANEL.includes("afp-dep-label"), "分组视图要标依赖");
+    assert.ok(FEATURE_PANEL.includes("buildDependencyTree(allFeatureRows)"), "依赖视图用依赖树渲染");
+    assert.ok(FEATURE_PANEL.includes('view === "dependency"'), "两种视图按模式分别渲染");
+});
+
+test("依赖树的行为：前置在上、被依赖缩进在下、每个功能只出现一次", () => {
+    // 用一组与真实声明同构的依赖来验证算法本身（真实声明由上面的源码断言守着）。
+    // 注意 rows 要是**展平后**的列表（子开关也在里面），与真实调用一致。
+    const ecommerceVideo = { key: "ecommerceVideoEnabled", title: "商品视频", requires: [{ key: "videoWorkbenchEnabled", effect: "不能生成商品视频" }] };
+    const rows = [
+        { key: "creditsEnabled", title: "积分计费" },
+        { key: "teamsEnabled", title: "团队空间", requires: [{ key: "creditsEnabled", effect: "空间积分不可用" }] },
+        { key: "imageWorkbenchEnabled", title: "图片生成" },
+        { key: "videoWorkbenchEnabled", title: "视频生成" },
+        { key: "ecommerceEnabled", title: "电商 Agent", requires: [{ key: "imageWorkbenchEnabled", effect: "不能生成商品图" }, { key: "videoWorkbenchEnabled", effect: "不能生成商品视频" }] },
+        ecommerceVideo,
+    ] as unknown as FeatureRow[];
+
+    const tree = buildDependencyTree(rows);
+    const keys = tree.map((node) => node.row.key);
+    // 每个功能只出现一次（树不能把同一功能复制到多个前置下面）。
+    assert.equal(new Set(keys).size, keys.length, "同一功能不能在依赖树里出现多次");
+    assert.equal(keys.length, rows.length, "依赖树必须包含全部功能");
+
+    const depthOf = (key: string) => tree.find((node) => node.row.key === key)?.depth ?? -1;
+    const parentOf = (key: string) => tree.find((node) => node.row.key === key)?.parentKey;
+    // 前置在上（层级更浅）、被依赖的在下（层级更深）。
+    assert.ok(depthOf("creditsEnabled") < depthOf("teamsEnabled"), "前置功能应在被依赖的功能之上");
+    assert.equal(parentOf("teamsEnabled"), "creditsEnabled", "依赖者应挂在它的前置下面");
+    assert.ok(depthOf("ecommerceEnabled") > 0, "有前置依赖的功能应缩进");
+    // 多前置时：只挂一条边，其余进 extraRequired（不丢依赖）。
+    const ecommerce = tree.find((node) => node.row.key === "ecommerceEnabled");
+    const extra = ecommerce?.extraRequired ?? [];
+    assert.equal(extra.length + 1, 2, "两个前置：一条进树层级，另一条进 extraRequired（都不能丢）");
+    assert.ok(extra.includes("imageWorkbenchEnabled") || extra.includes("videoWorkbenchEnabled"), "extraRequired 里是另一个前置");
+    // 被依赖的优先级：共享前置（被更多功能依赖）上升为父，其余进 extraRequired。
+    assert.equal(parentOf("ecommerceEnabled"), "videoWorkbenchEnabled", "电商 Agent 应挂在共享前置（视频生成）下面");
+    assert.deepEqual(extra, ["imageWorkbenchEnabled"], "另一个前置进 extraRequired，不丢依赖");
 });

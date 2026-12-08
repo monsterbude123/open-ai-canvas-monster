@@ -49,6 +49,8 @@ export type FeatureRow = {
 type FeatureGroup = {
     id: string;
     title: string;
+    /** 短类型名：依赖视图里没有分组标题，靠它标出「这是哪一类功能」。 */
+    typeLabel: string;
     description: string;
     icon: ReactNode;
     rows: FeatureRow[];
@@ -74,6 +76,7 @@ const featureGroups: FeatureGroup[] = [
     {
         id: "creation",
         title: "创作功能",
+        typeLabel: "创作",
         description: "决定前台侧栏出现哪些创作入口",
         icon: <MonitorCog className="size-3.5" aria-hidden="true" />,
         rows: [
@@ -136,6 +139,7 @@ const featureGroups: FeatureGroup[] = [
     {
         id: "tools",
         title: "插件与记录",
+        typeLabel: "工具",
         description: "插件调用和创作历史页",
         icon: <PlugZap className="size-3.5" aria-hidden="true" />,
         rows: [
@@ -167,6 +171,7 @@ const featureGroups: FeatureGroup[] = [
     {
         id: "models",
         title: "模型与计费",
+        typeLabel: "计费",
         description: "用户选模型的来源，以及生成是否扣积分",
         icon: <Wallet className="size-3.5" aria-hidden="true" />,
         rows: [
@@ -189,6 +194,7 @@ const featureGroups: FeatureGroup[] = [
     {
         id: "assist",
         title: "页面辅助",
+        typeLabel: "辅助",
         description: "不影响生成能力的页面元素",
         icon: <SlidersHorizontal className="size-3.5" aria-hidden="true" />,
         rows: [
@@ -206,6 +212,77 @@ const featureGroups: FeatureGroup[] = [
 const allFeatureRows = featureGroups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.children || [])]));
 const featureByKey = new Map(allFeatureRows.map((item) => [item.key, item]));
 const parentByKey = new Map(allFeatureRows.flatMap((row) => (row.children || []).map((child) => [child.key, row.key] as const)));
+/** 每个功能属于哪一组（类型标签的来源）。 */
+const groupByRowKey = new Map(allFeatureRows.map((row) => [row.key, featureGroups.find((group) => groupRows(group).includes(row))!]));
+
+/** 依赖视图的一行：功能 + 它在树里的位置 + 还有哪些依赖没被这行承载。 */
+export type DependencyNode = {
+    row: FeatureRow;
+    /** 树层级：0 是根（无前置依赖的功能）。 */
+    depth: number;
+    /** 承载它的前置功能（它 require 的那个，或它的父开关）。 */
+    parentKey?: FeatureKey;
+    /** 它还依赖、但没体现在树层级上的前置功能（多前置时只挂一个，其余在这里标出）。 */
+    extraRequired: FeatureKey[];
+};
+
+export type FeatureView = "dependency" | "group";
+
+/**
+ * 按依赖关系把功能排成树：前置在上、被依赖的缩进在下。
+ *
+ * 树只承载一条边（同一功能不重复出现）：
+ *   - 子开关固定挂在自己的父开关下（子开关是开关层级，优先于依赖）；
+ *   - 其余功能挂在它 require 的某个前置下 —— 优先选**被多个功能共享**的前置，
+ *     让共享前置浮到上层（否则同一个前置会散落在多处）；
+ *   - 没被树层级承载的其余前置，进 extraRequired，在行内标出（「也需 视频生成」）。
+ * 依赖关系全部来自各功能自己声明的 requires / children，这里不另立一份表。
+ */
+export function buildDependencyTree(rows: FeatureRow[]): DependencyNode[] {
+    const requirementsOf = new Map<FeatureKey, FeatureKey[]>();
+    const dependentsOf = new Map<FeatureKey, FeatureKey[]>();
+    for (const row of rows) {
+        const reqs = (row.requires || []).map((requirement) => requirement.key);
+        requirementsOf.set(row.key, reqs);
+        for (const req of reqs) dependentsOf.set(req, [...(dependentsOf.get(req) || []), row.key]);
+    }
+
+    const parentOf = new Map<FeatureKey, FeatureKey>();
+    // ① 子开关固定挂父开关。
+    for (const row of rows) {
+        for (const child of row.children || []) parentOf.set(child.key, row.key);
+    }
+    // ② 其余功能挂到某个前置下：优先选共享前置（被更多功能依赖的那个）。
+    for (const row of rows) {
+        if (parentOf.has(row.key)) continue;
+        const reqs = requirementsOf.get(row.key) || [];
+        if (!reqs.length) continue;
+        const host = [...reqs].sort((a, b) => (dependentsOf.get(b) || []).length - (dependentsOf.get(a) || []).length || reqs.indexOf(a) - reqs.indexOf(b))[0];
+        parentOf.set(row.key, host);
+    }
+
+    // ③ 从根出发深度优先展开（子节点由 walk 递归带出）；extraRequired = 没被祖先链承载的前置。
+    const nodes: DependencyNode[] = [];
+    // 每个父的子节点（来自 children 声明，或来自依赖关系）。
+    const childrenOf = new Map<FeatureKey, FeatureRow[]>();
+    for (const row of rows) {
+        for (const child of row.children || []) childrenOf.set(child.key, childrenOf.get(child.key) || []);
+        const parent = parentOf.get(row.key);
+        if (parent) childrenOf.set(parent, [...(childrenOf.get(parent) || []), row]);
+    }
+    const walk = (row: FeatureRow, depth: number, ancestors: FeatureKey[]) => {
+        const reqs = requirementsOf.get(row.key) || [];
+        const extra = reqs.filter((req) => !ancestors.includes(req) && req !== parentOf.get(row.key));
+        nodes.push({ row, depth, parentKey: parentOf.get(row.key), extraRequired: extra });
+        const chain = [...ancestors, row.key];
+        for (const child of childrenOf.get(row.key) || []) walk(child, depth + 1, chain);
+    };
+    for (const row of rows) {
+        if (parentOf.has(row.key)) continue;
+        walk(row, 0, []);
+    }
+    return nodes;
+}
 
 export type RowState = "on" | "off" | "partial" | "blocked" | "notLoaded";
 
@@ -265,7 +342,7 @@ export type FeatureAvailabilityStatus = {
     refresh: () => void;
 };
 
-export default function FeatureAvailabilityPanel({ onStatusChange }: { onStatusChange?: (status: FeatureAvailabilityStatus) => void }) {
+export default function FeatureAvailabilityPanel({ onStatusChange, view = "group" }: { onStatusChange?: (status: FeatureAvailabilityStatus) => void; view?: FeatureView }) {
     const { message, modal } = App.useApp();
     const setGlobalFeatures = useUserStore((state) => state.setFeatures);
     const [savedFeatures, setSavedFeatures] = useState<FeatureAvailability | null>(null);
@@ -425,6 +502,8 @@ export default function FeatureAvailabilityPanel({ onStatusChange }: { onStatusC
     // 未装载（本档位没这个模块）与已关闭是两种语义，都不计入「已开放」。
     const openCount = states.filter((state) => state === "on" || state === "partial").length;
     const partialCount = states.filter((state) => state === "partial").length;
+    // 依赖视图的树：从各功能自己声明的 requires / children 推导，不另立依赖表。
+    const dependencyTree = buildDependencyTree(allFeatureRows);
 
     return (
         <div className="admin-settings-stack admin-feature-availability afp">
@@ -435,38 +514,61 @@ export default function FeatureAvailabilityPanel({ onStatusChange }: { onStatusC
                 </div>
             ) : null}
 
-            {featureGroups.map((group) => {
-                const rows = groupRows(group);
-                // 未装载的域不算已开放（它不属于本档位的功能集合）。
-                const enabled = rows.filter((row) => {
-                    const state = rowState(draftFeatures, row);
-                    return draftFeatures[row.key] && state !== "blocked" && state !== "notLoaded";
-                }).length;
-                return (
-                    <section key={group.id} className="afp-group" aria-labelledby={`afp-group-${group.id}`}>
-                        <header className="afp-group-header">
-                            <span className="afp-group-icon">{group.icon}</span>
-                            <div className="afp-group-copy">
-                                <h2 id={`afp-group-${group.id}`} title={group.description}>
-                                    {group.title}
-                                </h2>
-                            </div>
-                            <AdminStatusBadge label={`${enabled} / ${rows.length}`} tone={enabled === rows.length ? "success" : "neutral"} />
-                        </header>
-                        <div className="afp-list">
-                            {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving} onChange={requestFeatureChange} /> : null}
-                            {group.rows.map((row) => (
-                                <div key={row.key} className="afp-tree">
-                                    <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} />
-                                    {row.children?.map((child) => (
-                                        <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} nested />
+            {view === "dependency" ? (
+                // 依赖视图：按依赖关系排成树（前置在上、被依赖的缩进在下），行内标出类型。
+                <section className="afp-group" aria-label="按依赖关系排列的功能">
+                    <div className="afp-list">
+                        {dependencyTree.map((node) => (
+                            <FeatureRowView
+                                key={node.row.key}
+                                row={node.row}
+                                draft={draftFeatures}
+                                savingKey={savingKey}
+                                onChange={requestFeatureChange}
+                                onOpenDetail={setDetailRow}
+                                view={view}
+                                depth={node.depth}
+                                extraRequired={node.extraRequired}
+                            />
+                        ))}
+                    </div>
+                </section>
+            ) : (
+                <>
+                    {featureGroups.map((group) => {
+                        const rows = groupRows(group);
+                        // 未装载的域不算已开放（它不属于本档位的功能集合）。
+                        const enabled = rows.filter((row) => {
+                            const state = rowState(draftFeatures, row);
+                            return draftFeatures[row.key] && state !== "blocked" && state !== "notLoaded";
+                        }).length;
+                        return (
+                            <section key={group.id} className="afp-group" aria-labelledby={`afp-group-${group.id}`}>
+                                <header className="afp-group-header">
+                                    <span className="afp-group-icon">{group.icon}</span>
+                                    <div className="afp-group-copy">
+                                        <h2 id={`afp-group-${group.id}`} title={group.description}>
+                                            {group.title}
+                                        </h2>
+                                    </div>
+                                    <AdminStatusBadge label={`${enabled} / ${rows.length}`} tone={enabled === rows.length ? "success" : "neutral"} />
+                                </header>
+                                <div className="afp-list">
+                                    {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving} onChange={requestFeatureChange} /> : null}
+                                    {group.rows.map((row) => (
+                                        <div key={row.key} className="afp-tree">
+                                            <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} />
+                                            {row.children?.map((child) => (
+                                                <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} nested />
+                                            ))}
+                                        </div>
                                     ))}
                                 </div>
-                            ))}
-                        </div>
-                    </section>
-                );
-            })}
+                            </section>
+                        );
+                    })}
+                </>
+            )}
 
             <FeatureDetailDrawer row={detailRow} draft={draftFeatures} open={Boolean(detailRow)} onClose={() => setDetailRow(null)} />
         </div>
@@ -479,6 +581,9 @@ function FeatureRowView({
     savingKey,
     onChange,
     onOpenDetail,
+    view,
+    depth = 0,
+    extraRequired = [],
     nested = false,
 }: {
     row: FeatureRow;
@@ -486,6 +591,11 @@ function FeatureRowView({
     savingKey: FeatureKey | null;
     onChange: (key: FeatureKey, enabled: boolean) => void;
     onOpenDetail: (row: FeatureRow) => void;
+    view: FeatureView;
+    /** 依赖视图里的层级（0 = 根）。 */
+    depth?: number;
+    /** 依赖视图里没被层级承载的其余前置依赖。 */
+    extraRequired?: FeatureKey[];
     nested?: boolean;
 }) {
     const state = rowState(draft, row);
@@ -507,17 +617,45 @@ function FeatureRowView({
     // 开关只在「这一行真的能改」时才摆：本档位未装载 / 上级未开启的行改了也不生效，
     // 摆一个点不动的开关只会让人反复试。
     const switchable = state !== "blocked" && state !== "notLoaded";
+    const group = groupByRowKey.get(row.key);
+    const requiredKeys = (row.requires || []).map((requirement) => requirement.key);
 
     return (
-        <article id={rowDomId(row.key)} className={cn("afp-row", nested && "is-nested", state === "off" && "is-off", state === "blocked" && "is-blocked")}>
+        <article
+            id={rowDomId(row.key)}
+            className={cn("afp-row", nested && "is-nested", view === "dependency" && depth > 0 && "is-tree-child", state === "off" && "is-off", state === "blocked" && "is-blocked")}
+            style={view === "dependency" && depth > 0 ? ({ "--afp-tree-depth": depth } as React.CSSProperties) : undefined}
+        >
             <button type="button" className="afp-row-main afp-row-open" onClick={() => onOpenDetail(row)} aria-label={`${row.title}：查看说明`}>
                 {nested ? <CornerDownRight className="afp-row-branch size-4" aria-hidden="true" /> : null}
+                {view === "dependency" && depth > 0 ? <span className="afp-row-rail" aria-hidden="true" /> : null}
                 <span className="afp-row-icon">{row.icon}</span>
                 <span className="afp-row-copy">
                     <span className="afp-row-title">
                         <strong>{row.title}</strong>
                         <span className="afp-location">{row.location}</span>
+                        {view === "dependency" && group ? <span className="afp-type-label">{group.typeLabel}</span> : null}
                     </span>
+                    {view === "group" && requiredKeys.length ? (
+                        <span className="afp-dep-label">
+                            依赖
+                            {requiredKeys.map((key) => (
+                                <button key={key} type="button" className={cn("afp-dep-chip", draft[key] ? "is-on" : "is-off")} onClick={() => focusFeatureRow(key)}>
+                                    {featureByKey.get(key)?.title}
+                                </button>
+                            ))}
+                        </span>
+                    ) : null}
+                    {view === "dependency" && extraRequired.length ? (
+                        <span className="afp-dep-label">
+                            也需
+                            {extraRequired.map((key) => (
+                                <button key={key} type="button" className={cn("afp-dep-chip", draft[key] ? "is-on" : "is-off")} onClick={() => focusFeatureRow(key)}>
+                                    {featureByKey.get(key)?.title}
+                                </button>
+                            ))}
+                        </span>
+                    ) : null}
                 </span>
             </button>
             <div className="afp-row-control">

@@ -8,7 +8,7 @@ import { readAnnouncementPendingReview } from "./components/admin-announcement-s
 import { BillingAutoRefundToggle } from "./components/billing-auto-refund-toggle";
 import { AdminStatusBadge } from "./components/admin-ui";
 import { AdminSegmented, AdminTooltip } from "./ui/controls";
-import type { FeatureAvailabilityStatus } from "./components/feature-availability-panel";
+import type { FeatureAvailabilityStatus, FeatureView } from "./components/feature-availability-panel";
 
 const AnalyticsPanel = lazy(() => import("./components/analytics-panel"));
 const AdminAnnouncementsPanel = lazy(() => import("./components/admin-announcements-panel"));
@@ -118,6 +118,8 @@ export function EmailSettingsPage() {
 
 export function FeatureAvailabilityPage() {
     const [status, setStatus] = useState<FeatureAvailabilityStatus | null>(null);
+    // 两种视图看同一份功能清单：依赖视图（按依赖关系排成树）与分组视图（按类型分组）。
+    const [view, setView] = useState<FeatureView>("dependency");
     return (
         <AdminPageFrame
             title="功能开放"
@@ -125,6 +127,15 @@ export function FeatureAvailabilityPage() {
             scroll
             actions={
                 <div className="admin-feature-head-status" aria-live="polite">
+                    <AdminSegmented<FeatureView>
+                        ariaLabel="功能清单视图"
+                        value={view}
+                        onChange={setView}
+                        options={[
+                            { value: "dependency", label: "依赖" },
+                            { value: "group", label: "分组" },
+                        ]}
+                    />
                     <AdminStatusBadge label={`${status?.openCount ?? 0} / ${status?.total ?? 0} 已开放`} tone="neutral" />
                     {status?.partialCount ? <AdminStatusBadge label={`${status.partialCount} 项缺少依赖`} tone="warning" /> : null}
                     <AdminTooltip title="重新读取当前功能状态">
@@ -141,7 +152,7 @@ export function FeatureAvailabilityPage() {
                 </div>
             }
         >
-            <FeatureAvailabilityPanel onStatusChange={setStatus} />
+            <FeatureAvailabilityPanel onStatusChange={setStatus} view={view} />
         </AdminPageFrame>
     );
 }
