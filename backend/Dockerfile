@@ -99,6 +99,19 @@ COPY backend/internal/agent/dramagon/adapters/dsh.mjs \
      backend/internal/agent/dramagon/adapters/registry.mjs \
      /app/backend/internal/agent/dramagon/adapters/
 
+# DSH 执行体（CLI 形态）：CLI 本体与影策 profile 都必须**在镜像里**——
+# 只把 adapter 放进镜像，运行时探测仍会得到「CLI 未安装」（版本门槛见
+# backend/internal/agent/runtime/registry.go 的 MinVersion）。
+# ① CLI：装成全局包，PATH 上有 `dsh`，后端进程的 PATH 由 runtime_env.go 透传。
+# ② profile：影策 profile 落在 $DSH_HOME/profiles/yingce（DSH 按 DSH_HOME 找 profile；
+#    DSH_HOME 由部署编排注入，默认 /opt/dsh）。profile 只声明拓扑与 bundle，
+#    渠道 ID / origin / SKU 等运行期事实由每次 run 注入。
+ARG DSH_VERSION=0.2.2-rc.5
+RUN npm install -g --omit=dev "@deepseek-ai/dsh@${DSH_VERSION}" \
+    && mkdir -p /opt/dsh/profiles/yingce
+COPY deploy/dsh/profile-yingce/ /opt/dsh/profiles/yingce/
+ENV DSH_HOME=/opt/dsh
+
 USER app
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -qO- http://127.0.0.1:8080/api/health/ready >/dev/null || exit 1

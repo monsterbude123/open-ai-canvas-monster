@@ -145,10 +145,24 @@ profile 里没有渠道 ID / origin / SKU）：
 | `YINGCE_MCP_BRIDGE_ARGS` | 执行桥参数（身份由入口固定；不得含 `--declare`） |
 | `YINGCE_MCP_USER_ID` / `YINGCE_MCP_RUN_ID` | 本次 run 的用户 / 运行身份（执行桥入口固定身份用） |
 
-缺任一项时响亮失败并点名缺哪一项，不静默用默认值。运维侧的配套条件：`dsh`
-（≥ 0.2.2-rc.5）在后端进程的 PATH 上、`DSH_HOME` 指向影策 profile 所在目录
-（`$DSH_HOME/profiles/yingce`）、系统渠道的 API Key 鉴权通道已开启且后端进程带
-`YINGCE_API_KEY`。
+缺任一项时响亮失败并点名缺哪一项，不静默用默认值。
+
+### DSH 执行体的装配条件
+
+DSH 形态要能真跑起来，需要三样东西同时就位：
+
+| 条件 | 装在哪 | 缺了会怎样 |
+| --- | --- | --- |
+| `dsh` CLI（≥ 0.2.2-rc.5）在后端进程的 PATH 上 | **随镜像装配**：`backend/Dockerfile` 里 `npm i -g @deepseek-ai/dsh@0.2.2-rc.5`，可执行文件落在 `/usr/local/bin/dsh` | 管理台显示「CLI 未安装」，画布下拉不列该执行体 |
+| 影策 profile 在 `$DSH_HOME/profiles/yingce` | **随镜像装配**：`deploy/dsh/profile-yingce/` 复制到 `/opt/dsh/profiles/yingce/`，镜像 `ENV DSH_HOME=/opt/dsh` | DSH 找不到 profile，回退到 HOME（每轮临时目录），运行期事实注入全部落空 |
+| 系统渠道的 API Key 鉴权通道已开启，后端进程带 `YINGCE_API_KEY` | 运维配置（管理台「渠道 API Key」+ 编排环境变量） | 走不通受管渠道的模型调用 |
+
+版本门槛与探测口径在 `backend/internal/agent/runtime/registry.go`（`MinVersion`）与
+`runtime_env.go`（`dshHomeEnv()`）：探测发生在**后端进程所在的环境**里，
+所以「未安装」是**那个实例**的事实，不是代码的事实——换实例要重新探测。
+
+自建镜像时若要换 CLI 版本，改 `backend/Dockerfile` 的 `DSH_VERSION` 构建参数；
+`DSH_HOME` 可由编排覆盖（`docker-compose.deploy.yml` 的 backend 服务段）。
 
 ## 适配器注册表
 
