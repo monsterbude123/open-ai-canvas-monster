@@ -43,15 +43,15 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
     border-bottom: 1px solid var(--admin-row-border);
 }
 
 [data-admin-root] .afp-group-icon,
 [data-admin-root] .afp-row-icon {
     display: grid;
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
     flex: 0 0 auto;
     place-items: center;
     border-radius: var(--admin-radius);
@@ -90,7 +90,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-4);
-    padding: var(--space-2) var(--space-4);
+    padding: var(--space-1) var(--space-4);
     transition: background-color var(--motion-dur-fast, 150ms) ease;
 }
 

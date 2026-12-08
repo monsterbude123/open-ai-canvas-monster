@@ -75,14 +75,14 @@ const featureGroups: FeatureGroup[] = [
         id: "creation",
         title: "创作功能",
         description: "决定前台侧栏出现哪些创作入口",
-        icon: <MonitorCog className="size-4" aria-hidden="true" />,
+        icon: <MonitorCog className="size-3.5" aria-hidden="true" />,
         rows: [
             {
                 key: "teamsEnabled",
                 title: "团队空间",
                 location: "工作台 · 空间切换",
                 description: "开放公司、小组、成员邀请与素材共享。关闭后保留成员、积分和作品，重新开启即可继续使用。",
-                icon: <Boxes className="size-4" aria-hidden="true" />,
+                icon: <Boxes className="size-3.5" aria-hidden="true" />,
                 module: "teams",
                 requires: [{ key: "creditsEnabled", effect: "空间积分和收费生成不可用" }],
             },
@@ -91,7 +91,7 @@ const featureGroups: FeatureGroup[] = [
                 title: "短剧创作",
                 location: "侧栏 · 短剧制作",
                 description: "关闭后隐藏入口，已有项目保留。",
-                icon: <Clapperboard className="size-4" aria-hidden="true" />,
+                icon: <Clapperboard className="size-3.5" aria-hidden="true" />,
                 module: "drama",
             },
             {
@@ -99,7 +99,7 @@ const featureGroups: FeatureGroup[] = [
                 title: "图片生成",
                 location: "侧栏 · 图片生成",
                 description: "电商 Agent 生成商品图也需要开启。关闭后历史作品保留。",
-                icon: <ImageIcon className="size-4" aria-hidden="true" />,
+                icon: <ImageIcon className="size-3.5" aria-hidden="true" />,
                 module: "workbench",
             },
             {
@@ -107,7 +107,7 @@ const featureGroups: FeatureGroup[] = [
                 title: "视频生成",
                 location: "侧栏 · 视频生成",
                 description: "商品视频也需要开启。关闭后历史作品保留。",
-                icon: <Video className="size-4" aria-hidden="true" />,
+                icon: <Video className="size-3.5" aria-hidden="true" />,
                 module: "workbench",
             },
             {
@@ -115,7 +115,7 @@ const featureGroups: FeatureGroup[] = [
                 title: "电商 Agent",
                 location: "侧栏 · 电商 Agent",
                 description: "关闭后隐藏入口且不能新建商品创作，已有项目和作品保留。",
-                icon: <ShoppingBag className="size-4" aria-hidden="true" />,
+                icon: <ShoppingBag className="size-3.5" aria-hidden="true" />,
                 module: "ecommerce",
                 requires: [{ key: "imageWorkbenchEnabled", effect: "用户不能生成商品图" }],
                 link: { to: "/admin/ecommerce/agent", label: "电商 Agent 配置" },
@@ -125,7 +125,7 @@ const featureGroups: FeatureGroup[] = [
                         title: "商品视频",
                         location: "电商 Agent 内",
                         description: "从商品图片制作视频。",
-                        icon: <Clapperboard className="size-4" aria-hidden="true" />,
+                        icon: <Clapperboard className="size-3.5" aria-hidden="true" />,
                         module: "ecommerce",
                         requires: [{ key: "videoWorkbenchEnabled", effect: "商品视频不能生成" }],
                     },
@@ -137,21 +137,21 @@ const featureGroups: FeatureGroup[] = [
         id: "tools",
         title: "插件与记录",
         description: "插件调用和创作历史页",
-        icon: <PlugZap className="size-4" aria-hidden="true" />,
+        icon: <PlugZap className="size-3.5" aria-hidden="true" />,
         rows: [
             {
                 key: "pluginCenterEnabled",
                 title: "插件中心",
                 location: "侧栏 · 插件",
                 description: "关闭后隐藏入口，用户不能调用插件。",
-                icon: <PlugZap className="size-4" aria-hidden="true" />,
+                icon: <PlugZap className="size-3.5" aria-hidden="true" />,
                 children: [
                     {
                         key: "systemPluginsVisibleToUsers",
                         title: "系统插件可见",
                         location: "插件中心内",
                         description: "向普通用户展示系统协议插件和管理员上传的插件。",
-                        icon: <ShieldCheck className="size-4" aria-hidden="true" />,
+                        icon: <ShieldCheck className="size-3.5" aria-hidden="true" />,
                     },
                 ],
             },
@@ -160,7 +160,7 @@ const featureGroups: FeatureGroup[] = [
                 title: "任务中心",
                 location: "侧栏 · 创作历史",
                 description: "关闭只隐藏记录页，不会停止生成任务。",
-                icon: <History className="size-4" aria-hidden="true" />,
+                icon: <History className="size-3.5" aria-hidden="true" />,
             },
         ],
     },
@@ -168,21 +168,21 @@ const featureGroups: FeatureGroup[] = [
         id: "models",
         title: "模型与计费",
         description: "用户选模型的来源，以及生成是否扣积分",
-        icon: <Wallet className="size-4" aria-hidden="true" />,
+        icon: <Wallet className="size-3.5" aria-hidden="true" />,
         rows: [
             {
                 key: "customChannelsEnabled",
                 title: "自定义渠道",
                 location: "设置 · 渠道",
                 description: "允许用户添加自己的模型渠道和 API Key。",
-                icon: <RadioTower className="size-4" aria-hidden="true" />,
+                icon: <RadioTower className="size-3.5" aria-hidden="true" />,
             },
             {
                 key: "creditsEnabled",
                 title: "积分计费",
                 location: "账户菜单 · 积分",
                 description: "关闭后新任务不再扣积分，已有余额和流水保留。",
-                icon: <Coins className="size-4" aria-hidden="true" />,
+                icon: <Coins className="size-3.5" aria-hidden="true" />,
             },
         ],
     },
@@ -190,14 +190,14 @@ const featureGroups: FeatureGroup[] = [
         id: "assist",
         title: "页面辅助",
         description: "不影响生成能力的页面元素",
-        icon: <SlidersHorizontal className="size-4" aria-hidden="true" />,
+        icon: <SlidersHorizontal className="size-3.5" aria-hidden="true" />,
         rows: [
             {
                 key: "inspirationSourcesVisible",
                 title: "素材来源署名",
                 location: "创作首页 · 灵感",
                 description: "显示灵感素材的来源说明和来源筛选。",
-                icon: <Quote className="size-4" aria-hidden="true" />,
+                icon: <Quote className="size-3.5" aria-hidden="true" />,
             },
         ],
     },
@@ -431,8 +431,9 @@ export default function FeatureAvailabilityPanel() {
                         <header className="afp-group-header">
                             <span className="afp-group-icon">{group.icon}</span>
                             <div className="afp-group-copy">
-                                <h2 id={`afp-group-${group.id}`}>{group.title}</h2>
-                                <p>{group.description}</p>
+                                <h2 id={`afp-group-${group.id}`} title={group.description}>
+                                    {group.title}
+                                </h2>
                             </div>
                             <AdminStatusBadge label={`${enabled} / ${rows.length}`} tone={enabled === rows.length ? "success" : "neutral"} />
                         </header>
@@ -581,7 +582,7 @@ function ModelSourceRow({ draft, saving, onChange }: { draft: FeatureAvailabilit
         <article id={rowDomId("frontendModelsEnabled")} className="afp-row">
             <div className="afp-row-main afp-row-plain">
                 <span className="afp-row-icon">
-                    <Boxes className="size-4" aria-hidden="true" />
+                    <Boxes className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="afp-row-copy">
                     <span className="afp-row-title">

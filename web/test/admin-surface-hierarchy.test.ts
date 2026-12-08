@@ -151,3 +151,14 @@ test("功能开放：细节进抽屉，页面本身不摊开", () => {
     assert.ok(!locationBlock.includes("border-radius"), "前台位置改成次级文字，不做胶囊");
     assert.ok(locationBlock.includes("afp-text-muted") || locationBlock.includes("text-muted"), "前台位置用次级文字色");
 });
+
+test("功能开放：一屏放下：分组不占说明行、行高收紧", () => {
+    // 分组说明不占版面（走 title 悬停），否则 13 行放不完一屏。
+    const groupHeader = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("afp-group-header"), FEATURE_PANEL.indexOf("afp-group-header") + 600);
+    assert.ok(!groupHeader.includes("<p>{group.description}</p>"), "分组说明不单独占一行");
+    assert.ok(groupHeader.includes("title={group.description}"), "分组说明改为悬停可见，不丢信息");
+    const css = readSource("pages/admin/components/feature-availability-panel.css");
+    const rowBlock = css.slice(css.indexOf(".afp-row {"), css.indexOf(".afp-row {") + 400);
+    assert.ok(!rowBlock.includes("var(--space-3) var(--space-4)"), "行上下内边距别用 space-3（行高会超一屏）");
+    assert.ok(rowBlock.includes("var(--space-1) var(--space-4)"), "行内边距收紧到 space-1");
+});
