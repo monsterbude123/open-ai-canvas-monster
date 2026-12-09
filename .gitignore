@@ -125,7 +125,10 @@ backend/tmp_*
 # 它们是本地工作材料，误提交会让评审者看到一堆半成品；需要共享时按需单独放行。
 .planning/
 # 项目技能包随仓库走（全局规则：项目专属经验放项目内 .agents/skills/）：内容已脱敏，无本机路径与凭据。
+# 白名单必须逐个技能包列出：已跟踪但未放行的技能包会被 `git clean -X` 当成忽略文件删掉。
 .agents/*
 !/.agents/skills/
+!.agents/skills/yingce-architecture-gate/
+!.agents/skills/yingce-architecture-gate/**
 !.agents/skills/yingce-dev-env/
 !.agents/skills/yingce-dev-env/**
