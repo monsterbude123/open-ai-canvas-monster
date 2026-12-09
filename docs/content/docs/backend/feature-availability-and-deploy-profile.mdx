@@ -137,35 +137,14 @@ node scripts/verify-feature-flag-runtime.mjs --base http://127.0.0.1:8080 \
 
 ## 四、插件契约与「一切皆插件」的对齐面
 
-### 4.1 插件契约（影策侧）
+插件契约本身（清单形状、三条铁律、与 dsh 的三份对齐面、可执行判据）写在
+[插件系统设计](/docs/plugins/plugin-system)的第 13 节——本文件只讲两层闸的口径，插件规则不在这里重复。
 
-- **插件 = manifest + 能力声明，不含运行期事实**：manifest 形状
-  `apiVersion / id / name / version / contributes.providers[]`；协议版本只接受 `yingce.plugin/v1|v2`
-  （`backend/internal/protocol/manifest.go:289`）。
-- **声明了却没有实现 → 启动期报错，不登记**（注册表已有此门禁）。
-- **插件的档位归属必须显式**：属于 core（技能库、插件中心 → 不可裁）还是可摘域。
-  插件随域被摘掉时，档位表要同步——否则「插件清单」与「产物」分叉（同 §1.2 的假开关）。
+与本文件直接相关的两条：
 
-### 4.2 与 dsh 的对齐面（两侧同源）
-
-dsh 侧已经是「一切皆插件」的形态：`deploy/dsh/profile-yingce/` 是**补丁层**，叠在
-`dsh-base` + `dsh-headless` 两个 bundle 之上；影策**只声明两件事**：
-
-1. 模型流量走影策系统渠道代理（`/api/ai/system/{channelId}/*path` 原样转发）
-2. 工具走影策的 MCP server（`backend/internal/agent/dramagon/mcp-server.mjs`）
-
-dsh profile 已确立的安全边界（沿用，不另立）：
-
-- 文件里**不含密钥字面量**（只写环境变量名，值由 Go 在每次 run 时注入进程环境）
-- **不含固定渠道 ID / 后端 origin / 模型 SKU**（运行时用 `!!js process.env.*` 插值；Loader 不做 `${VAR}` 字符串插值）
-
-**要对齐的三件事**（不是三个实现，是三份契约）：
-
-| 对齐面 | 影策侧 | dsh 侧 |
-|---|---|---|
-| 能力声明的形状 | 插件 manifest（`contributes`） | bundle / patch 层 |
-| 运行期事实的注入契约 | 进程环境（`runtime_env.go` 白名单） | `YINGCE_*` 环境变量 + `!!js` 表达式 |
-| 失败语义 | 声明了没有 → 启动期报错，不静默降级 | 同（patch 层校验失败即失败） |
+1. **插件的档位归属必须显式**（core 不可裁 / 属于某个可摘域）。插件随域被摘掉时档位表要同批同步，
+   否则「插件清单」与「产物」分叉——同 §1.2 的假开关（`poselib`）。
+2. **被关域的专属产物残留必须为 0**：判据脚本见 §三。
 
 ## 五、常见误判
 
