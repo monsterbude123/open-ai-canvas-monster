@@ -110,7 +110,7 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 本机 `bun` 在 PATH 上是 **npm shim**（没有 `bun.exe`），Node 不经 shell spawn 不了它 →
 `execFileSync("bun", …)` 类判据脚本在这台机器上**从未真跑通过**（报「bun run build 失败」，实为 spawn 失败）。
 逐候选实探能否 spawn 的配方见 references/yingce-acceptance.md 实例 7b。
-**判据脚本在本平台跑不起来 → 该平台的判据从来没成立过。**
+**判据脚本在本平台跑不起来 → 该平台的判据从来没成立过。** 判据还必须**区分「没跑过」与「跑过且通过」**：环境门要真判、失败要非零退出、跑完要把被测系统还原（实例 13）。
 
 ## 多票并行与全量复跑（2026-12-07 实测，四条）
 
@@ -144,7 +144,7 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 
 **档位是代码闸，不是包体闸（2026-12-09 实测）**：8 域全关只省 1.1% → 文档与对外说明**不得**承诺「关某域可减小包体」；
 档位表里零产物贡献的 key 是假开关（实测 `poselib` 关掉 0 入口 0 字节），域退役要同批清表；验收从两端
-（full ↔ personal）升级为逐模块矩阵，判据 = 该域专属入口残留数 = 0。数值与跑法见 `references/yingce-acceptance.md` 实例 11。
+（full ↔ personal）升级为逐模块矩阵，判据 = 该域专属入口残留数 = 0。数值与跑法见 `references/deploy-profile-gates.md`。
 
 ## 判据脚本自身的坑（2026-12-06 实测）
 
