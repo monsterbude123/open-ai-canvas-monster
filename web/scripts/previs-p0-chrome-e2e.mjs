@@ -63,9 +63,7 @@ function resolveChrome() {
     // 没装 Chrome 的机器上这条判据**没跑过**，不是「跑过且不通过」：
     // 打印 SKIP 并以 0 退出（与仓库其它 E2E 判据同一口径）。
     // CI 侧由 `google-chrome --version || chromium --version` 先验环境，缺 Chrome 时 CI 仍然会红。
-    console.log(
-        "SKIP: 没找到 Chrome 可执行文件（设 CHROME_BIN 或安装 google-chrome/chromium）。\n      本条判据在无 Chrome 的机器上没跑过，不是「跑过且不通过」。",
-    );
+    console.log("SKIP: 没找到 Chrome 可执行文件（设 CHROME_BIN 或安装 google-chrome/chromium）。\n      本条判据在无 Chrome 的机器上没跑过，不是「跑过且不通过」。");
     process.exit(0);
 }
 
