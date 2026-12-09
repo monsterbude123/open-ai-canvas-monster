@@ -1,4 +1,15 @@
 #!/usr/bin/env node
+/*
+# reuse-check: none
+出处说明（确实没有现成工具，故声明 none）：已检索仓库 scripts/ 下 14 个脚本——
+  · 没有任何脚本探测 /api/admin/settings/features 或 /api/features（grep 命中 0）；
+  · 有 7 个脚本做「登录 + 打后端 API 断言」（verify-console-policy / -aspects-off /
+    -team-mailbox-e2e / -agent-bridge-e2e / -dsh-e2e / -dramagon-pi-parity /
+    -personal-hooks），但它们各自绑死自己的判据（policy 三实现、Agent run、画布钩子…），
+    没有可复用的公共探测模块，本脚本不复用其中任何一份代码。
+  → 结论：判据内容是新的，形态沿用仓库既有脚本（node + fetch + 环境变量开关）。
+（标记写在块注释里：门禁按行首 `# reuse-check:` 匹配，而 `#` 在 JS 里不是注释语法。）
+*/
 /**
  * 功能开放开关的**运行时组合判据**（2026-12-09 组合测试产物化）。
  *
