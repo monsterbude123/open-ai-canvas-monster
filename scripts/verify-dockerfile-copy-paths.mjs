@@ -26,8 +26,18 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+/**
+ * 能力门：前置不齐就 SKIP 并以 0 退出——没有环境的机器上它不是失败
+ * （口径同仓库其它判据脚本，见 scripts/verify-judge-script-gates.mjs 的判定规则）。
+ */
+function skip(reason) {
+    console.log(`SKIP: ${reason}`);
+    process.exit(0);
+}
+
 /** 仓库里的 Dockerfile（与发布流水线构建的镜像一一对应）。 */
 const DOCKERFILES = ["backend/Dockerfile", "yingce-agent/Dockerfile", "web/Dockerfile"].filter((rel) => existsSync(join(ROOT, rel)));
+if (DOCKERFILES.length === 0) skip("仓里没有 Dockerfile，这条判据不适用。");
 
 /** 从一行 COPY 指令里取出源路径（跳过 --from 的 stage 与目标路径）。 */
 function copySources(line) {
