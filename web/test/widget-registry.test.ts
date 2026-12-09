@@ -8,9 +8,13 @@ import { defaultFeatureAvailability, useUserStore } from "../src/stores/use-user
 // satisfies 把编译期同源检查钉死在这里，后端增删 key 时此断言必须同步更新。
 const BACKEND_WIDGET_KEYS = ["credits-balance", "tasks-entry", "inspirations", "announcements"] as const satisfies readonly WidgetKey[];
 
-/** setFeatures 无参调用即恢复两份默认值，避免用例间互相污染全局 store。 */
+/**
+ * 复位两份状态。widgets 必须**显式**传默认投影：
+ * `setFeatures(features)` 不带 widgets 时按当前契约**保留现值**、不重置
+ * （2026-12-09 事故的对策：新登录的用户仍看到已关闭的挂件，就是「缺 widgets 时重置为全开」造成的）。
+ */
 function resetWidgets() {
-    useUserStore.getState().setFeatures();
+    useUserStore.getState().setFeatures(undefined, defaultWidgetAvailability);
 }
 
 test("TestWidgetRegistry: default availability keeps every widget on for old backends", () => {
@@ -31,14 +35,14 @@ test("TestWidgetRegistry: partial projection merges over defaults instead of rep
     expect(widgets.announcements).toBe(true);
 });
 
-test("TestWidgetRegistry: legacy payload without widgets degrades to all-on defaults", () => {
+test("TestWidgetRegistry: payload without widgets keeps the current projection instead of resetting to all-on", () => {
     resetWidgets();
+    useUserStore.getState().setFeatures({ ...defaultFeatureAvailability, taskCenterEnabled: false }, { "tasks-entry": false });
+    // 缺 widgets 的后续调用**保留现值**，不得重置为默认（全开）——这正是 2026-12-09 事故的根因。
     useUserStore.getState().setFeatures({ ...defaultFeatureAvailability, taskCenterEnabled: false });
     const widgets = useUserStore.getState().widgets;
+    expect(widgets["tasks-entry"]).toBe(false);
     expect(widgets["credits-balance"]).toBe(true);
-    expect(widgets["tasks-entry"]).toBe(true);
-    expect(widgets.inspirations).toBe(true);
-    expect(widgets.announcements).toBe(true);
 });
 
 test("TestWidgetRegistry: widget keys stay aligned with the backend projection", () => {

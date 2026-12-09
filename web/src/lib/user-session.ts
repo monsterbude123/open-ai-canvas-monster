@@ -80,11 +80,9 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
     useUserStore.getState().setDrawingEngine(payload.drawingEngine);
     useUserStore.getState().setFeatures(payload.features);
     // 登录/会话恢复的 payload 只有 features，**没有 widgets**（挂件显隐的投影）。
-    // 不补这一次拉取，前台的挂件显隐会停在默认值（=全开）——实测：关掉「任务中心」
-    // 后新登录的用户仍看到任务入口与积分余额。
-    void refreshFeatureAvailability().catch(() => {
-        /* 拉不到就沿用当前值：功能开放状态刷新失败不该挡住会话建立 */
-    });
+    // 这里**不再补拉**：工作区布局挂载时会刷一次带 widgets 的取数（`user-layout` 的 mount refresh），
+    // 会话恢复时再取一次是重复请求，还会与模型目录等并发取数抢同一批 mock 队列。
+    // 挂载刷新覆盖「登录后」与「页面刷新 / 新开标签页」两条路径——实测这两条正是 12-09 事故的现场。
     useUserStore.getState().setReferralAvailable(payload.referralAvailable);
     useUserStore.getState().setUserGroup(payload.userGroup);
     installRemoteUserDataAutoSync();

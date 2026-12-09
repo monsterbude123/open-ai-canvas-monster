@@ -35,14 +35,17 @@ test("前端：setFeatures 没收到 widgets 时必须保留现值，不能重�
     assert.ok(!/widgets:\s*\{\s*\.\.\.defaultWidgetAvailability,\s*\.\.\.widgets\s*\}/.test(block), "不得在未提供 widgets 时重置为默认投影");
 });
 
-test("前端：会话恢复路径必须补拉一次带 widgets 的取数（登录 payload 不含 widgets）", () => {
+test("前端：功能开放状态的取数入口必须同时带回 features 与 widgets", () => {
     const session = readSource("lib/user-session.ts");
     const payloadType = readSource("services/api/auth.ts");
     // 事实：登录 payload 的类型里没有 widgets 字段。
     const typeBlock = payloadType.slice(payloadType.indexOf("export type AuthSessionPayload"), payloadType.indexOf("export type AuthSessionPayload") + 700);
     assert.ok(!typeBlock.includes("widgets"), "AuthSessionPayload 不含 widgets（这是本缺陷的前提）");
-    // 因此会话恢复必须补拉一次。
-    assert.ok(session.includes("refreshFeatureAvailability()"), "会话恢复后必须补拉一次带 widgets 的取数");
+    // 因此从服务端取功能开放状态时，features 与 widgets 必须一起带回、一起写进 store。
+    assert.ok(session.includes("setFeatures(payload.features, payload.widgets)"), "取数入口必须同时写 features 与 widgets");
+    // 刷新点唯一：工作区布局挂载时（覆盖「登录后」与「页面刷新 / 新开标签页」两条路径）。
+    const layout = readSource("layouts/user-layout.tsx");
+    assert.ok(layout.includes("getFeatureAvailability()"), "挂载刷新必须走带 widgets 的取数接口");
 });
 
 test("前端：管理台改开关后要把返回的 widgets 一并写进 store", () => {
