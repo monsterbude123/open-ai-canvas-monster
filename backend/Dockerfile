@@ -119,8 +119,11 @@ COPY backend/internal/agent/dramagon/adapters/dsh.mjs \
 #    DSH_HOME 由部署编排注入，默认 /opt/dsh）。profile 只声明拓扑与 bundle，
 #    渠道 ID / origin / SKU 等运行期事实由每次 run 注入。
 COPY --from=dsh-install /usr/local/lib/node_modules/@deepseek-ai/dsh /usr/local/lib/node_modules/@deepseek-ai/dsh
-COPY --from=dsh-install /usr/local/bin/dsh /usr/local/bin/dsh
-RUN mkdir -p /opt/dsh/profiles/yingce
+# dsh 的可执行入口在 npm 里是**符号链接**（指向包内 lib/bin.js）。COPY 会把符号链接解成普通文件，
+# 而那个文件按同目录 import 相对模块 → 找不到（ERR_MODULE_NOT_FOUND: /usr/local/bin/bin-*.js）。
+# 所以这里显式重建与 npm 一致的相对符号链接，而不是 COPY 那个链接本身。
+RUN ln -sf ../lib/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/bin/dsh \
+    && mkdir -p /opt/dsh/profiles/yingce
 COPY deploy/dsh/profile-yingce/ /opt/dsh/profiles/yingce/
 ENV DSH_HOME=/opt/dsh
 
