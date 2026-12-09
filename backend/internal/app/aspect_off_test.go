@@ -101,10 +101,11 @@ func TestNotifyAspect(t *testing.T) {
 		svc := &Service{repo: repository.New(db), dataDir: t.TempDir()}
 		before := NotifySkippedDeliveries()
 
-		if err := svc.SendPasswordResetEmailCode("creator@example.com"); err != nil {
+		// 验证码请求体是结构体（邮箱 + 人机验证凭据 + 上下文 + IP）：上游把签名从字符串改成请求体。
+		if err := svc.SendPasswordResetEmailCode(EmailCodeRequest{Email: "creator@example.com", Context: context.Background()}); err != nil {
 			t.Fatalf("关掉通知切面后找回密码验证码主流程必须跑通：%v", err)
 		}
-		if err := svc.SendRegistrationEmailCode("newcomer@example.com"); err != nil {
+		if err := svc.SendRegistrationEmailCode(EmailCodeRequest{Email: "newcomer@example.com", Context: context.Background()}); err != nil {
 			t.Fatalf("关掉通知切面后注册验证码主流程必须跑通：%v", err)
 		}
 		if NotifySkippedDeliveries() < before+2 {

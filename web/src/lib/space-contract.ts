@@ -12,8 +12,13 @@ export const teamKeys = {
     space: (userId: string, teamId: string) => ["teams", userId, "space", teamId] as const,
 };
 
-export function teamCredits(microcredits: number) {
-    return (microcredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+export function teamIdFromPath(pathname: string): string | undefined {
+    const match = /^\/teams\/([^/]+)(?:\/|$)/.exec(pathname);
+    return match ? decodeURIComponent(match[1]) : undefined;
+}
+
+export function teamCredits(microcredits: number, maximumFractionDigits = 6) {
+    return (microcredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits });
 }
 
 export function parseTeamCreditAmount(value: string): number | undefined {

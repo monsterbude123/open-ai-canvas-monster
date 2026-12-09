@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { App, Button, Skeleton } from "antd";
 import { Switch } from "@/pages/admin/ui/controls";
 import { AdminDrawer } from "@/pages/admin/ui/overlays";
-import { AlertTriangle, ArrowUpRight, Boxes, Clapperboard, Coins, CornerDownRight, History, ImageIcon, MonitorCog, PlugZap, Quote, RadioTower, RefreshCw, ShieldCheck, ShoppingBag, SlidersHorizontal, Video, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Boxes, Clapperboard, Coins, CornerDownRight, History, ImageIcon, LayoutGrid, MonitorCog, PlugZap, Quote, RadioTower, RefreshCw, ShieldCheck, ShoppingBag, SlidersHorizontal, Video, Wallet } from "lucide-react";
 
 import { Link } from "react-router";
 
 import { cn } from "@/lib/utils";
 import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
 import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/services/api/auth";
-import { useUserStore, type FeatureAvailability } from "@/stores/use-user-store";
+import { useUserStore, type FeatureAvailability, type HomeHallMode } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
 import "./feature-availability-panel.css";
 
@@ -354,7 +354,7 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
     const [draftFeatures, setDraftFeatures] = useState<FeatureAvailability | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const [savingKey, setSavingKey] = useState<FeatureKey | null>(null);
+    const [savingKey, setSavingKey] = useState<FeatureKey | "homeHallMode" | null>(null);
     const [loadError, setLoadError] = useState("");
     const [saveError, setSaveError] = useState("");
     const [detailRow, setDetailRow] = useState<FeatureRow | null>(null);
@@ -468,6 +468,31 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
             refresh: () => void load(false, true),
         });
     }, [onStatusChange, reportedOpenCount, reportedPartialCount, saving, refreshing, load]);
+    const setHomeHallMode = async (mode: HomeHallMode) => {
+        if (!savedFeatures || saving || savedFeatures.homeHallMode === mode) return;
+        const previous = savedFeatures;
+        const expected: FeatureAvailability = { ...savedFeatures, homeHallMode: mode };
+        setDraftFeatures(expected);
+        setSavingKey("homeHallMode");
+        setSaveError("");
+        try {
+            const result = await updateAdminFeatureAvailability(toEditablePayload(expected));
+            const value = parseFeatureAvailability(result.features);
+            if (!sameEditableFeatures(value, expected)) throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
+            setSavedFeatures(value);
+            setDraftFeatures(value);
+            setGlobalFeatures(value);
+            const label = mode === "discover" ? "发现广场" : mode === "both" ? "双 Tab 并存" : "灵感大厅";
+            message.success(`首页模式已切换为「${label}」，前台立即生效`);
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : "保存首页发现模式失败";
+            setDraftFeatures(previous);
+            setSaveError(`${errorMessage}。已恢复修改前状态。`);
+            message.error(errorMessage);
+        } finally {
+            setSavingKey(null);
+        }
+    };
 
     if (loading && !draftFeatures) {
         return (
@@ -546,18 +571,19 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
                                             {group.title}
                                         </h2>
                                     </div>
-                                    <AdminStatusBadge label={`${enabled} / ${rows.length}`} tone={enabled === rows.length ? "success" : "neutral"} />
+                                    <AdminStatusBadge label={`${enabled} / ${rows.length} 已开放`} tone={enabled === rows.length ? "success" : "neutral"} />
                                 </header>
                                 <div className="afp-list">
                                     {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving} onChange={requestFeatureChange} /> : null}
                                     {group.rows.map((row) => (
                                         <div key={row.key} className="afp-tree">
-                                            <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} />
+                                            <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey === "homeHallMode" ? null : savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} />
                                             {row.children?.map((child) => (
-                                                <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} nested />
+                                                <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey === "homeHallMode" ? null : savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} nested />
                                             ))}
                                         </div>
                                     ))}
+                                    {group.id === "assist" ? <HomeHallModeRow draft={draftFeatures} saving={saving} onChange={setHomeHallMode} /> : null}
                                 </div>
                             </section>
                         );
@@ -583,7 +609,7 @@ function FeatureRowView({
 }: {
     row: FeatureRow;
     draft: FeatureAvailability;
-    savingKey: FeatureKey | null;
+    savingKey: FeatureKey | "homeHallMode" | null;
     onChange: (key: FeatureKey, enabled: boolean) => void;
     onOpenDetail: (row: FeatureRow) => void;
     view: FeatureView;
@@ -755,6 +781,52 @@ function ModelSourceRow({ draft, saving, onChange }: { draft: FeatureAvailabilit
     );
 }
 
+function HomeHallModeRow({ draft, saving, onChange }: { draft: FeatureAvailability; saving: boolean; onChange: (mode: HomeHallMode) => void }) {
+    const options: Array<{ value: HomeHallMode; label: string }> = [
+        { value: "inspirations", label: "灵感大厅" },
+        { value: "discover", label: "发现广场" },
+        { value: "both", label: "双 Tab 并存" },
+    ];
+    const modeHint =
+        draft.homeHallMode === "discover"
+            ? "首页下半区展示「发现广场」，支持只读预览画布节点与一键同款深拷贝。"
+            : draft.homeHallMode === "both"
+              ? "首页同时提供「发现广场」与「灵感大厅」两个 Tab，供用户自由切换。"
+              : "首页下半区展示老版「灵感大厅」（内置目录 + GitHub 同步提示词）。";
+
+    return (
+        <article id="admin-feature-homeHallMode" className="afp-row">
+            <div className="afp-row-main">
+                <span className="afp-row-icon">
+                    <LayoutGrid className="size-4" aria-hidden="true" />
+                </span>
+                <div className="afp-row-copy">
+                    <div className="afp-row-title">
+                        <strong>首页灵感 / 发现模式</strong>
+                        <span className="afp-location">创作首页 · 下半区</span>
+                    </div>
+                    <p>
+                        {modeHint}
+                        <Link to="/admin/discover-canvases" className="afp-link">
+                            管理发现画布
+                            <ArrowUpRight className="size-3" aria-hidden="true" />
+                        </Link>
+                    </p>
+                </div>
+            </div>
+            <div className="afp-row-control">
+                <div className="afp-source" role="radiogroup" aria-label="选择首页灵感与发现板块模式">
+                    {options.map((option) => (
+                        <button key={option.value} type="button" role="radio" aria-checked={draft.homeHallMode === option.value} disabled={saving} className={cn(draft.homeHallMode === option.value && "is-selected")} onClick={() => onChange(option.value)}>
+                            {option.label}
+                        </button>
+                    ))}
+                </div>
+            </div>
+        </article>
+    );
+}
+
 function toEditablePayload(features: FeatureAvailability) {
     return {
         shortDramaEnabled: features.shortDramaEnabled,
@@ -770,11 +842,16 @@ function toEditablePayload(features: FeatureAvailability) {
         frontendModelsEnabled: features.frontendModelsEnabled,
         pluginCenterEnabled: features.pluginCenterEnabled,
         systemPluginsVisibleToUsers: features.systemPluginsVisibleToUsers,
+        homeHallMode: features.homeHallMode,
     };
 }
 
 function sameEditableFeatures(left: FeatureAvailability, right: FeatureAvailability) {
-    return editableFeatureKeys.every((key) => left[key] === right[key]);
+    return editableFeatureKeys.every((key) => left[key] === right[key]) && left.homeHallMode === right.homeHallMode;
+}
+
+function normalizeHomeHallMode(value: unknown): HomeHallMode {
+    return value === "discover" || value === "both" ? value : "inspirations";
 }
 
 function parseFeatureAvailability(value: unknown): FeatureAvailability {
@@ -798,6 +875,7 @@ function parseFeatureAvailability(value: unknown): FeatureAvailability {
         frontendModelsEnabled: record.frontendModelsEnabled as boolean,
         pluginCenterEnabled: record.pluginCenterEnabled as boolean,
         systemPluginsVisibleToUsers: record.systemPluginsVisibleToUsers as boolean,
+        homeHallMode: normalizeHomeHallMode(record.homeHallMode),
         configured: typeof record.configured === "boolean" ? record.configured : undefined,
         updatedBy: typeof record.updatedBy === "string" ? record.updatedBy : undefined,
         updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : undefined,

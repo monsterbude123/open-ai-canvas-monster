@@ -20,25 +20,27 @@ import (
 )
 
 // bindEmailCodeRequest 解析邮箱验证码请求体并做 IP 维度限流：
-// 限制请求体大小、绑定 {email}、按策略对 IP 限流。
+// 限制请求体大小、绑定 {email} 与人机验证凭据（captchaProof）、按策略对 IP 限流，
+// 并回填 service 层要用到的请求上下文与来源 IP。
 //
 // ipRateLimitKeyPrefix 区分两条路由的限流键（email-code: / password-reset-code-ip:）。
 // 账号维度限流与业务调用由调用方各自完成——两条路由的账号限流键与限额不同。
 // 返回 policy 供调用方的账号维度限流复用，避免二次读取策略。
-func bindEmailCodeRequest(c *gin.Context, svc *service.Service, ipRateLimitKeyPrefix string) (string, service.RuntimePolicySetting, bool) {
+func bindEmailCodeRequest(c *gin.Context, svc *service.Service, ipRateLimitKeyPrefix string) (service.EmailCodeRequest, service.RuntimePolicySetting, bool) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-	var req struct {
-		Email string `json:"email"`
-	}
+	var req service.EmailCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, err)
-		return "", service.RuntimePolicySetting{}, false
+		return service.EmailCodeRequest{}, service.RuntimePolicySetting{}, false
 	}
 	policy, available := loadRuntimePolicy(c, svc)
 	if !available || !enforceRateLimit(c, ipRateLimitKeyPrefix+c.ClientIP(), policy.Request.EmailCodePerHour, time.Hour) {
-		return "", policy, false
+		return service.EmailCodeRequest{}, policy, false
 	}
-	return req.Email, policy, true
+	// 人机验证与邮件发送都要请求上下文与来源 IP，随请求绑定一次，调用方不再各写一遍。
+	req.Context = c.Request.Context()
+	req.RemoteIP = c.ClientIP()
+	return req, policy, true
 }
 
 func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
@@ -76,28 +78,28 @@ func RegisterAuthRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, gin.H{"user": result.User})
 	})
 	r.POST("/auth/email-code", func(c *gin.Context) {
-		email, _, proceed := bindEmailCodeRequest(c, svc, "email-code:")
+		req, _, proceed := bindEmailCodeRequest(c, svc, "email-code:")
 		if !proceed {
 			return
 		}
-		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(email), 10, time.Hour) {
+		if !enforceRateLimit(c, "registration-email-account:"+passwordResetRateLimitSubject(req.Email), 10, time.Hour) {
 			return
 		}
-		if err := svc.SendRegistrationEmailCode(email); err != nil {
+		if err := svc.SendRegistrationEmailCode(req); err != nil {
 			failService(c, err)
 			return
 		}
 		ok(c, gin.H{"sent": true})
 	})
 	r.POST("/auth/password-reset-code", func(c *gin.Context) {
-		email, policy, proceed := bindEmailCodeRequest(c, svc, "password-reset-code-ip:")
+		req, policy, proceed := bindEmailCodeRequest(c, svc, "password-reset-code-ip:")
 		if !proceed {
 			return
 		}
-		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(email), policy.Request.EmailCodePerHour, time.Hour) {
+		if !enforceRateLimit(c, "password-reset-code-account:"+passwordResetRateLimitSubject(req.Email), policy.Request.EmailCodePerHour, time.Hour) {
 			return
 		}
-		if err := svc.SendPasswordResetEmailCode(email); err != nil {
+		if err := svc.SendPasswordResetEmailCode(req); err != nil {
 			failService(c, err)
 			return
 		}
@@ -337,7 +339,7 @@ func shortSystemProxyPath(rawPath string) (string, string, bool) {
 // as a channel request when a business route returns 404.
 func isReservedAPIPathPrefix(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "admin", "agent", "ai", "announcements", "banner-announcements", "assets", "auth", "canvas-projects", "channels", "diagnostics", "dramas", "features", "files", "model-catalog", "models", "oauth", "plugins", "projects", "public", "resources", "sessions", "settings", "skills", "style-profiles", "tasks", "team-invitations", "teams", "timeline", "user-data", "voice-profiles", "wallet":
+	case "admin", "agent", "ai", "announcements", "banner-announcements", "assets", "auth", "canvas-projects", "channels", "diagnostics", "discover", "dramas", "features", "files", "model-catalog", "models", "oauth", "plugins", "projects", "public", "resources", "sessions", "settings", "skills", "style-profiles", "tasks", "team-invitations", "teams", "timeline", "user-data", "voice-profiles", "wallet":
 		return true
 	default:
 		return false
