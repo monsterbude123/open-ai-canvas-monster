@@ -164,7 +164,26 @@ personal 档位下短剧入口点进去 404 —— 路由被档位折叠掉了�
 宿主改文件，容器里的 Vite 收不到 inotify 事件 → 模块图停在旧版本，浏览器 reload 也拿不到新代码
 （`Cache-Control: no-cache` 但 ETag 没变）。判定办法：容器内 `grep` 新符号在不在文件里，
 再用带 `?v=<时间戳>` 的请求看 dev server 实际吐出的模块内容。
-处置：在容器内 `touch` 改过的文件，或直接重启 dev server；**别把这当成「代码没生效」的玄学**。
+
+**2026-12-09 复测修正**：`touch` 改过的文件**不一定能让 watcher 触发**（宿主挂载的文件事件
+在容器侧不可靠）。实测顺序：改宿主文件 → 容器内 `grep` 已有新符号 → 浏览器请求 `/src/...?t=<ts>`
+仍是旧模块 → 容器内 `touch` 同一批文件**仍无效** → **重启 dev server** 才生效。
+处置：改完代码若浏览器行为没变，先用上面那两步确认「dev server 吐的是不是新代码」，
+确认是旧代码就**重启 dev server**（别再反复 touch）。
+
+## 实例 7c：vite dev server 重启的正确姿势（2026-12-09 实测）
+
+```bash
+MSYS_NO_PATHCONV=1 docker exec yingce-dev bash -c \
+  'PID=$(pgrep -f "[v]ite --host" | head -1); kill "$PID"; sleep 2; \
+   cd /workspaces/open-ai-canvas/web && nohup node node_modules/.bin/vite --host 0.0.0.0 --port 3000 \
+   > /workspaces/open-ai-canvas/.local/logs/vite.log 2>&1 & sleep 8; \
+   curl -s -o /dev/null -w "vite=%{http_code}\n" http://127.0.0.1:3000/'
+```
+
+要点：① 用 `pgrep -f "[v]ite --host"`（字符类避免自匹配）；② 必须 `nohup ... &`，
+否则 `docker exec` 退出时子进程被杀（这条在 SKILL.md「容器内进程管理两坑」里）；
+③ 重启后浏览器**整页 reload**，旧模块会被浏览器缓存。
 
 ## 实例 9：实例定位与「执行体探测在哪跑」（2026-12-08 实测）
 

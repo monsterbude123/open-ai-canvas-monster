@@ -79,6 +79,12 @@ export async function applyUserSession(payload: AuthSessionPayload, expectedSess
     useUserStore.getState().setRuntimeLimits(payload.runtimeLimits);
     useUserStore.getState().setDrawingEngine(payload.drawingEngine);
     useUserStore.getState().setFeatures(payload.features);
+    // 登录/会话恢复的 payload 只有 features，**没有 widgets**（挂件显隐的投影）。
+    // 不补这一次拉取，前台的挂件显隐会停在默认值（=全开）——实测：关掉「任务中心」
+    // 后新登录的用户仍看到任务入口与积分余额。
+    void refreshFeatureAvailability().catch(() => {
+        /* 拉不到就沿用当前值：功能开放状态刷新失败不该挡住会话建立 */
+    });
     useUserStore.getState().setReferralAvailable(payload.referralAvailable);
     useUserStore.getState().setUserGroup(payload.userGroup);
     installRemoteUserDataAutoSync();

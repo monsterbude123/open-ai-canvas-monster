@@ -6281,6 +6281,30 @@ URL 使用归属校验后的资源访问地址，本地存储也可签发厂商�
   - [ ] 分组视图：依赖标签会不会让行变高、破坏一屏放下。
   - [ ] 视图切换控件在窄屏是否挤（它与计数、刷新、主题同在页头一行）。
 
+### 开关组合测试查出并已修的缺陷：挂件显隐投影（widgets）丢失
+
+- 现象（真机复现，2026-12-09）：关掉「任务中心」与「积分计费」开关后，**新登录的普通用户仍看到
+  「历史」入口与积分余额**；但 API 侧 `/api/features` 返回的 `widgets` 明明是
+  `{"tasks-entry": false, "credits-balance": false}`。
+- 根因：登录/会话恢复的 payload **只有 `features`，没有 `widgets`**（`AuthSessionPayload` 无该字段），
+  而 store 的 `setFeatures` 在没收到 widgets 时把挂件显隐**重置为默认值（= 全开）**。
+  管理台两个调用点（欢迎页开关、电商 Agent 配置页）同样只传 features。
+- 已修：① 后端 `/features`、`/admin/settings/features`(GET/PATCH) 三个接口统一带上
+  `widgets` 投影（同源于 `ProjectWidgets(features)`）；② store 在未提供 widgets 时**保留现值**而非重置默认；
+  ③ 会话恢复后补拉一次带 widgets 的取数；④ 管理台两个调用点连 widgets 一起写回。
+- 门禁：`web/test/feature-flag-widget-projection.test.ts`（5 条：三个接口都带投影 / store 不得重置 /
+  会话路径必须补拉 / 管理台写回要带 widgets / **页面挂载时必须刷一次**——只挂在 visibilitychange 上时，
+  页面刷新仍读 localforage 旧值，「前台立即生效」不成立）。反事实实测：把 store 改回修复前形态，第 2 条转红。
+- 运行时判据已产品化：`scripts/verify-feature-flag-runtime.mjs`（对真实后端跑 5 组开关组合 ×
+  管理面/使用面双角色；判据 = 写入与 `/api/features` 逐项一致 + 开关关着则接口 403 且原因可读 +
+  admin 豁免语义成立）。本轮实测 5 组合全通。
+- 组合穷举门禁：`web/test/feature-flag-combinations.test.ts`（13 个开关 8192 种组合 × 档位交叉，
+  判据 = 五态互斥穷尽 / 页头与分组计数一致 / 无孤儿 / 依赖如实列出）。
+- 待人工确认：
+  - [ ] 关掉「任务中心」后，**新登录**的普通用户侧栏不再出现「历史」；管理台内仍可见（管理面豁免）。
+  - [ ] 关掉「积分计费」后，顶部不再显示积分余额。
+  - [ ] 开关改动后，其他已登录用户的页面在切回标签页时能刷到新状态（当前刷新挂在 visibilitychange 上）。
+
 ### Agent 运行时：DSH 执行体恢复可用
 
 - 现象：画布「执行 Agent」下拉里没有 DSH——选项来源改由管理台清单驱动后，没配置的执行体不再出现在下拉里。

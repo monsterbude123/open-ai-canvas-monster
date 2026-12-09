@@ -72,7 +72,7 @@ const editableFeatureKeys: FeatureKey[] = [
     "systemPluginsVisibleToUsers",
 ];
 
-const featureGroups: FeatureGroup[] = [
+export const featureGroups: FeatureGroup[] = [
     {
         id: "creation",
         title: "创作功能",
@@ -209,7 +209,8 @@ const featureGroups: FeatureGroup[] = [
     },
 ];
 
-const allFeatureRows = featureGroups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.children || [])]));
+/** 展平后的全部功能行（含子开关）——组合测试要穷举的就是这张表。 */
+export const allFeatureRows = featureGroups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.children || [])]));
 const featureByKey = new Map(allFeatureRows.map((item) => [item.key, item]));
 const parentByKey = new Map(allFeatureRows.flatMap((row) => (row.children || []).map((child) => [child.key, row.key] as const)));
 /** 每个功能属于哪一组（类型标签的来源）。 */
@@ -302,16 +303,20 @@ export function featureRowLink(row: FeatureRow, state: RowState) {
     );
 }
 
-function rowState(features: FeatureAvailability, row: FeatureRow): RowState {
+/**
+ * 行状态。档位判定可注入（默认读编译期档位常量）——
+ * 组合测试要模拟「某域没装载」的档位，才能验 notLoaded 与运行期开关是两套正交的闸。
+ */
+export function rowState(features: FeatureAvailability, row: FeatureRow, moduleEnabled: (key: DeployModuleKey) => boolean = deployModuleEnabled): RowState {
     // 本档位没装载的域不是运行期开关：管理员改不动，也不该显示成「已开放」。
-    if (row.module && !deployModuleEnabled(row.module)) return "notLoaded";
+    if (row.module && !moduleEnabled(row.module)) return "notLoaded";
     const parent = parentByKey.get(row.key);
     if (parent && !features[parent]) return "blocked";
     if (!features[row.key]) return "off";
     return unmetRequirements(features, row).length ? "partial" : "on";
 }
 
-function unmetRequirements(features: FeatureAvailability, row: FeatureRow) {
+export function unmetRequirements(features: FeatureAvailability, row: FeatureRow) {
     return (row.requires || []).filter((requirement) => !features[requirement.key]);
 }
 

@@ -64,6 +64,9 @@ export default function UserLayout({ children }: { children: ReactNode }) {
                 if (active) console.warn("工作台功能开放状态刷新失败", error);
             }
         };
+        // 挂载时也刷一次：只在 visibilitychange 上刷的话，**页面刷新 / 新开标签页**
+        // 会继续用 localforage 里的旧值（实测：关掉「任务中心」后刷新页面，任务入口仍在）。
+        void refresh();
         document.addEventListener("visibilitychange", refresh);
         return () => {
             active = false;

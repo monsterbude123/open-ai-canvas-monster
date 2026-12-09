@@ -551,7 +551,7 @@ export function getFeatureAvailability() {
 }
 
 export function getAdminFeatureAvailability() {
-    return http.get<{ features: FeatureAvailability }>("/admin/settings/features");
+    return http.get<{ features: FeatureAvailability; widgets?: PartialWidgetAvailability }>("/admin/settings/features");
 }
 
 export function updateAdminFeatureAvailability(
@@ -575,7 +575,7 @@ export function updateAdminFeatureAvailability(
         >
     >,
 ) {
-    return http.patch<{ features: FeatureAvailability }>("/admin/settings/features", features);
+    return http.patch<{ features: FeatureAvailability; widgets?: PartialWidgetAvailability }>("/admin/settings/features", features);
 }
 
 /** autoRegister：一体表单在账号不存在且允许注册时收到 reason=account_not_registered，而不是“密码不正确”。 */

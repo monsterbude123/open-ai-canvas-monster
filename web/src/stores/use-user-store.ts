@@ -85,7 +85,13 @@ export const useUserStore = create<UserStore>()((set) => ({
     setRuntimeLimits: (runtimeLimits) => set({ runtimeLimits: runtimeLimits || { activeTaskLimit: 5, resourceUploadMB: 50, recycleBinRetentionDays: 30 } }),
     setDrawingEngine: (drawingEngine) => set({ drawingEngine: drawingEngine || { defaultEngine: DEFAULT_DRAWING_ENGINE } }),
     // widgets 是部分投影合并：缺省 key 保持默认值，整体缺省时降级为默认全开。
-    setFeatures: (features, widgets) => set({ features: features ? { ...defaultFeatureAvailability, ...features } : defaultFeatureAvailability, widgets: { ...defaultWidgetAvailability, ...widgets } }),
+    // widgets 是**部分投影**：没传就保留现值，不能重置为默认（默认=全开）。
+    // 漏传 widgets 曾导致：关掉「任务中心」后，新登录的用户仍看到任务入口。
+    setFeatures: (features, widgets) =>
+        set((state) => ({
+            features: features ? { ...defaultFeatureAvailability, ...features } : defaultFeatureAvailability,
+            widgets: widgets ? { ...defaultWidgetAvailability, ...widgets } : state.widgets,
+        })),
     setReferralAvailable: (available) => set({ referralAvailable: Boolean(available) }),
     setUserGroup: (userGroup) => set({ userGroup: userGroup || null }),
     setHydrated: (hydrated) => set({ hydrated }),
