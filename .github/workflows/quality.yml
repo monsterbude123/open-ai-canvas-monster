@@ -113,6 +113,14 @@ jobs:
         if: matrix.shard == 'rest'
         working-directory: ${{ github.workspace }}
         run: node scripts/verify-deploy-profile-generated.mjs
+      # 门禁的门禁：判据脚本自己必须带环境门与真判红路径。
+      # 少了这两样，「判据从没真跑过」会被读成「判据通过」。
+      - name: Verify judge script gates
+        if: matrix.shard == 'rest'
+        working-directory: ${{ github.workspace }}
+        env:
+          JUDGE_GATES: "1"
+        run: node scripts/verify-judge-script-gates.mjs
       # 逐模块的档位体积与域缺席矩阵：每个域单独关掉后，它的专属入口必须从产物清单消失。
       # 判据 = 域专属入口残留数 = 0（脚本会真实改写生成产物并跑多次完整构建，结束时还原）。
       # 逐模块的档位体积与域缺席矩阵另开 deploy-matrix job（见文件末尾）：
