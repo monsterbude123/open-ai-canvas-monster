@@ -17,8 +17,10 @@
  *      personal 档位按「所有域的残留之和」判，不写死 0。
  *   ② 域规则漂移 = 0：DOMAIN_RULES 的 key 集合必须覆盖后端 moduleKeys 的全部 key；
  *      少一个域 → 该域的残留判定根本没跑过 → 假绿 → FAIL。
- *   ③ 零贡献 key：某域关掉后源码入口数与 dist 字节都没变 → 该 key 没有产物贡献（疑似假开关）→ WARN。
- *      WARN 不判红：档位表是维护者的控制权，摘不摘这个 key 由维护者定，门禁只如实报出来。
+ *   ③ 零贡献 key：某域关掉后源码入口数与 dist 字节都没变 → 该 key 没有产物贡献。
+ *      在档位档案 `semanticOnlyModules` 里**显式声明**过的 → 记为「已声明的语义闸」（不算问题）；
+ *      没声明过的 → WARN（疑似假开关：留着会让人误以为「关它能裁功能/能瘦身」）。
+ *      WARN 不判红：档位表是维护者的控制权，门禁只如实报出来。
  *
  * 用法（需 go + bun，且会真实改写生成产物并跑多次完整构建）：
  *   DEPLOY_E2E=1 node scripts/measure-deploy-profile-sizes.mjs
@@ -74,6 +76,22 @@ const verifierSrc = readFileSync(VERIFIER, "utf8");
 const DOMAIN_RULES = new Function(`return ${extractLiteral(verifierSrc, "const DOMAIN_RULES =")}`)();
 const EXCLUSIONS = new Function(`return ${extractLiteral(verifierSrc, "const EXCLUSIONS =")}`)();
 const MODULE_KEYS = Object.keys(DOMAIN_RULES);
+
+/**
+ * 档位档案里显式声明的「语义闸」模块：这些 key 没有产物贡献（域已物理搬出编译树），
+ * 保留只是为了模块表形状稳定。声明写在 `deploy/profiles/<档位>.json` 的 `semanticOnlyModules`
+ * 里（值是理由），生成器会忽略这个字段——它只给人与判据读。
+ */
+function readSemanticOnlyModules() {
+  const file = path.join(PROFILE_DIR, "full.json");
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    return parsed.semanticOnlyModules && typeof parsed.semanticOnlyModules === "object" ? parsed.semanticOnlyModules : {};
+  } catch (error) {
+    console.error("  ! 读档位档案的 semanticOnlyModules 失败：" + error.message);
+    return {};
+  }
+}
 
 /** 后端生成器的 moduleKeys 是产物里的权威模块表；DOMAIN_RULES 必须覆盖它，否则有域没被判定。 */
 function generatorModuleKeys() {
@@ -216,9 +234,11 @@ function main() {
   const bun = resolveBun();
   const only = (process.argv.find((a) => a.startsWith("--modules=")) || "").replace("--modules=", "");
   const targets = only ? only.split(",").map((s) => s.trim()).filter(Boolean) : MODULE_KEYS;
+  const semanticOnly = readSemanticOnlyModules();
 
   const failures = [];
   const warnings = [];
+  const declared = [];
   const results = [];
   let baseline = null;
 
@@ -267,9 +287,15 @@ function main() {
         // 残留判定：该域的专属路径在产物清单里仍是入口 → 档位闸失效。
         const leaked = leakCount(built.entries, key);
         if (leaked > 0) failures.push("只关 " + key + " 后，该域仍有 " + leaked + " 个专属入口残留在产物清单里");
-        // 零贡献 key：入口数与字节都没变 → 该 key 没有产物贡献（疑似假开关）。
+        // 零贡献 key：入口数与字节都没变 → 该 key 没有产物贡献。
         const zeroContribution = built.entries.size === baseline.entries.size && built.distBytes === baseline.distBytes;
-        if (zeroContribution) warnings.push("key " + key + " 关掉后产物零变化（无专属入口、无字节差）→ 疑似假开关");
+        if (zeroContribution) {
+          if (semanticOnly[key]) {
+            declared.push("key " + key + "：产物零变化，但已在档位档案 semanticOnlyModules 里声明为语义闸 → " + String(semanticOnly[key]).slice(0, 40) + "…");
+          } else {
+            warnings.push("key " + key + " 关掉后产物零变化（无专属入口、无字节差）且**未在档位档案 semanticOnlyModules 里声明** → 疑似假开关");
+          }
+        }
         const record = {
           label: "只关 " + key,
           distBytes: built.distBytes,
@@ -277,6 +303,7 @@ function main() {
           leaked,
           module: key,
           zeroContribution,
+          declaredSemanticOnly: Boolean(zeroContribution && semanticOnly[key]),
         };
         writeFileSync(comboResultPath(key), JSON.stringify(record, null, 2), "utf8");
         results.push(record);
@@ -310,6 +337,7 @@ function main() {
         results: results.map((r) => ({ label: r.label, distBytes: r.distBytes, leaked: r.leaked, entries: r.entries })),
         failures,
         warnings,
+        declaredSemanticOnly: declared,
       },
       null,
       2,
@@ -319,6 +347,10 @@ function main() {
   console.log("\n" + table);
   console.log("\n产物：" + path.join(OUT_DIR, "size-matrix.md"));
 
+  if (declared.length > 0) {
+    console.log("\n已声明的语义闸（无产物贡献，已在档位档案里写明理由）：");
+    for (const item of declared) console.log("  · " + item);
+  }
   if (warnings.length > 0) {
     console.log("\nWARN（不判红，档位表是维护者的控制权）：");
     for (const warning of warnings) console.log("  ! " + warning);
