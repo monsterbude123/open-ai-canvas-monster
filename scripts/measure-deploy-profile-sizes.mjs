@@ -128,7 +128,10 @@ function generatorModuleKeys() {
 
 // ── 工具 ──────────────────────────────────────────────────────────────────────
 function run(command, args, cwd) {
-  return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+  // windowsHide：Windows 上不设它，每个控制台子进程（go / bun / vite worker）都会弹一个
+  // 控制台窗口——本脚本要连跑 10 组构建，用户屏幕上就是满屏闪窗。
+  // 同一处理见 scripts/verify-before-push.mjs（那里有同样的注释与做法）。
+  return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024, windowsHide: true });
 }
 
 function resolveBun() {
@@ -144,7 +147,8 @@ function resolveBun() {
   }
   candidates.push("bun");
   for (const candidate of candidates) {
-    const probe = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+    // windowsHide 同上：逐个探候选可执行文件时不该每个都闪一个窗口。
+    const probe = spawnSync(candidate, ["--version"], { encoding: "utf8", windowsHide: true });
     if (!probe.error && probe.status === 0) return { command: candidate, shell: false };
   }
   return { command: "bun", shell: true };
