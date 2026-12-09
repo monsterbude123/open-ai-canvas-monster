@@ -92,12 +92,8 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 ## 验收门禁在 Windows 宿主上的正确跑法（2026-12-06 实测）
 
 宿主工作区是 `core.autocrlf=true` 的 CRLF 检出，格式化与静态检查会把**内容一致**的文件报成不合法。
-**门禁必须在 LF 检出里跑**（Linux CI 同口径）：
-
-```bash
-# 容器里做一份独立 LF 检出（node_modules 用软链复用宿主的），再在克隆里跑**仓库根的**门禁脚本。
-# 完整命令见 references/yingce-acceptance.md 的「门禁在宿主上的正确跑法」实例。
-```
+**门禁必须在 LF 检出里跑**（Linux CI 同口径）：容器里做一份独立 LF 检出（node_modules 用软链复用宿主的），
+再在克隆里跑**仓库根的**门禁脚本。完整命令见 `references/yingce-acceptance.md` 的「门禁在宿主上的正确跑法」实例。
 
 两个要点（踩过才知道）：
 - **跑的是仓库根那份门禁脚本，不是技能目录里的封装**——技能里的命令带本机路径（容器名、盘符），换台机器未必成立；
@@ -145,6 +141,10 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 
 验证完**必须把签入的生成产物还原成基线档位**（`git checkout -- <两个生成物>`），
 否则工作区脏、后续门禁按错档位跑。
+
+**档位是代码闸，不是包体闸（2026-12-09 实测）**：8 域全关只省 1.1% → 文档与对外说明**不得**承诺「关某域可减小包体」；
+档位表里零产物贡献的 key 是假开关（实测 `poselib` 关掉 0 入口 0 字节），域退役要同批清表；验收从两端
+（full ↔ personal）升级为逐模块矩阵，判据 = 该域专属入口残留数 = 0。数值与跑法见 `references/yingce-acceptance.md` 实例 11。
 
 ## 判据脚本自身的坑（2026-12-06 实测）
 
