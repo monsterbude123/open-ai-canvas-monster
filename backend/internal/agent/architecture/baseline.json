@@ -33,6 +33,12 @@
       "evidence": "D-13 前端消费 contract（E9 契约层→前端接入）；backend/internal/canvas/contract/typescript.go:12 TypeScriptDeclaration"
     },
     {
+      "domain": "画布转交",
+      "package": "internal/canvastransfer",
+      "kind": "core",
+      "evidence": "上游主线新增的画布双模式导入导出与团队资产转交能力（画布域的延伸，画布为 core 故随之不可裁）；backend/internal/canvastransfer/types.go:51 Snapshot；backend/internal/app/canvas_transfer_dependencies.go:10 canvasTransferAssets"
+    },
+    {
       "domain": "画布文档",
       "package": "internal/canvas/document",
       "kind": "core",
