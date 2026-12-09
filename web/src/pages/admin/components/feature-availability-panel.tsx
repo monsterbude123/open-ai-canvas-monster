@@ -524,17 +524,7 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
                 <section className="afp-group" aria-label="按依赖关系排列的功能">
                     <div className="afp-list">
                         {dependencyTree.map((node) => (
-                            <FeatureRowView
-                                key={node.row.key}
-                                row={node.row}
-                                draft={draftFeatures}
-                                savingKey={savingKey}
-                                onChange={requestFeatureChange}
-                                onOpenDetail={setDetailRow}
-                                view={view}
-                                depth={node.depth}
-                                extraRequired={node.extraRequired}
-                            />
+                            <FeatureRowView key={node.row.key} row={node.row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} onOpenDetail={setDetailRow} view={view} depth={node.depth} extraRequired={node.extraRequired} />
                         ))}
                     </div>
                 </section>
@@ -693,17 +683,7 @@ function FeatureDetailDrawer({ row, draft, open, onClose }: { row: FeatureRow | 
             <div className="afp-detail">
                 <div className="afp-detail-head">
                     <AdminStatusBadge
-                        label={
-                            state === "on"
-                                ? "已开放"
-                                : state === "partial"
-                                  ? "缺少依赖"
-                                  : state === "blocked"
-                                    ? `需先开启${parentTitle}`
-                                    : state === "notLoaded"
-                                      ? "本档位未装载"
-                                      : "已关闭"
-                        }
+                        label={state === "on" ? "已开放" : state === "partial" ? "缺少依赖" : state === "blocked" ? `需先开启${parentTitle}` : state === "notLoaded" ? "本档位未装载" : "已关闭"}
                         tone={state === "on" ? "success" : state === "partial" ? "warning" : "neutral"}
                     />
                     <span className="afp-location">{row.location}</span>

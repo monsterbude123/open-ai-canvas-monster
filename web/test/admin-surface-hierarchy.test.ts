@@ -136,7 +136,7 @@ test("功能开放：一行一事实，重复的警告整行不再摊在行里",
 
 test("功能开放：不适用就不摆开关（未装载 / 上级未开启的行不给开关）", () => {
     const rowBlock = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("function FeatureRowView"), FEATURE_PANEL.indexOf("function FeatureDetailDrawer"));
-    assert.ok(rowBlock.includes("const switchable = state !== \"blocked\" && state !== \"notLoaded\";"), "开关必须被「这一行真的能改」守卫");
+    assert.ok(rowBlock.includes('const switchable = state !== "blocked" && state !== "notLoaded";'), "开关必须被「这一行真的能改」守卫");
     assert.ok(rowBlock.includes("{switchable ? ("), "不可改的行不摆开关");
     assert.ok(rowBlock.includes("disabled={savingKey !== null}"), "开关的禁用只跟保存中状态走");
 });
@@ -268,7 +268,14 @@ test("依赖树的行为：前置在上、被依赖缩进在下、每个功能�
         { key: "teamsEnabled", title: "团队空间", requires: [{ key: "creditsEnabled", effect: "空间积分不可用" }] },
         { key: "imageWorkbenchEnabled", title: "图片生成" },
         { key: "videoWorkbenchEnabled", title: "视频生成" },
-        { key: "ecommerceEnabled", title: "电商 Agent", requires: [{ key: "imageWorkbenchEnabled", effect: "不能生成商品图" }, { key: "videoWorkbenchEnabled", effect: "不能生成商品视频" }] },
+        {
+            key: "ecommerceEnabled",
+            title: "电商 Agent",
+            requires: [
+                { key: "imageWorkbenchEnabled", effect: "不能生成商品图" },
+                { key: "videoWorkbenchEnabled", effect: "不能生成商品视频" },
+            ],
+        },
         ecommerceVideo,
     ] as unknown as FeatureRow[];
 

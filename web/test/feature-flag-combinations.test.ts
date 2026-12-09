@@ -12,14 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-    allFeatureRows,
-    featureGroups,
-    rowState,
-    unmetRequirements,
-    type FeatureRow,
-    type RowState,
-} from "../src/pages/admin/components/feature-availability-panel.tsx";
+import { allFeatureRows, featureGroups, rowState, unmetRequirements, type FeatureRow, type RowState } from "../src/pages/admin/components/feature-availability-panel.tsx";
 import type { FeatureAvailability } from "../src/stores/use-user-store.ts";
 
 // ── 组合枚举 ─────────────────────────────────────────────────────────────────
@@ -136,11 +129,7 @@ test("档位 × 功能开关交叉：档位域没装载的行一律 notLoaded（
 test("开关组合穷举：页头计数与分组计数必须一致（两处口径不能漂移）", () => {
     for (const combo of allCombinations()) {
         const availability = asAvailability(combo);
-        assert.equal(
-            headerOpenCount(availability),
-            groupOpenCount(availability),
-            `组合 ${JSON.stringify(combo)}：页头计数 ${headerOpenCount(availability)} ≠ 分组计数 ${groupOpenCount(availability)}`,
-        );
+        assert.equal(headerOpenCount(availability), groupOpenCount(availability), `组合 ${JSON.stringify(combo)}：页头计数 ${headerOpenCount(availability)} ≠ 分组计数 ${groupOpenCount(availability)}`);
     }
 });
 

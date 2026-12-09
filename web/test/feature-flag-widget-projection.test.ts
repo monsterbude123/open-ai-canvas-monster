@@ -49,7 +49,7 @@ test("前端：管理台改开关后要把返回的 widgets 一并写进 store",
     const welcome = readSource("pages/admin/settings/components/welcome-setting.tsx");
     assert.ok(welcome.includes("setFeatures(features, widgets)"), "欢迎页保存后必须连 widgets 一起写回");
     const api = readSource("services/api/auth.ts");
-    assert.ok(api.includes('http.patch<{ features: FeatureAvailability; widgets?: PartialWidgetAvailability }>'), "管理台保存接口的返回类型必须含 widgets");
+    assert.ok(api.includes("http.patch<{ features: FeatureAvailability; widgets?: PartialWidgetAvailability }>"), "管理台保存接口的返回类型必须含 widgets");
 });
 
 test("前端：页面挂载时必须刷一次功能开放状态（不能只靠 visibilitychange）", () => {

@@ -231,7 +231,7 @@ test("task-first settings reveal dependent configuration only after the primary 
     expect(featureSource).toContain('title: "插件与记录"');
     expect(featureSource).toContain('title: "模型与计费"');
     // 本档位未装载 / 上级未开启的行**不摆开关**（改了也不生效，灰开关只会让人反复试）。
-    expect(featureSource).toContain("const switchable = state !== \"blocked\" && state !== \"notLoaded\";");
+    expect(featureSource).toContain('const switchable = state !== "blocked" && state !== "notLoaded";');
     expect(featureSource).toContain("{switchable ? (");
     expect(featureSource).toContain("disabled={savingKey !== null}");
     expect(featureSource).toContain('requires: [{ key: "imageWorkbenchEnabled"');

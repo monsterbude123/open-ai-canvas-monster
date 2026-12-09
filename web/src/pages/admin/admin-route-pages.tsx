@@ -139,13 +139,7 @@ export function FeatureAvailabilityPage() {
                     <AdminStatusBadge label={`${status?.openCount ?? 0} / ${status?.total ?? 0} 已开放`} tone="neutral" />
                     {status?.partialCount ? <AdminStatusBadge label={`${status.partialCount} 项缺少依赖`} tone="warning" /> : null}
                     <AdminTooltip title="重新读取当前功能状态">
-                        <button
-                            type="button"
-                            className="admin-icon-button shrink-0"
-                            aria-label="刷新状态"
-                            disabled={!status || status.saving || status.refreshing}
-                            onClick={() => status?.refresh()}
-                        >
+                        <button type="button" className="admin-icon-button shrink-0" aria-label="刷新状态" disabled={!status || status.saving || status.refreshing} onClick={() => status?.refresh()}>
                             <RefreshCw className={status?.refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden="true" />
                         </button>
                     </AdminTooltip>
