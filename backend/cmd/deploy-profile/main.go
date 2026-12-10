@@ -17,6 +17,13 @@
 // 模块 key 集合来自清单，不再硬编码在代码里；档位里的启用集合会按清单的 dependencies
 // 取传递闭包（≈ mvn pom：配置了才有，依赖自动带上；依赖缺失即构建失败）。
 //
+// 依赖边有两个来源，取并集去重：
+//   - 清单里手写的 dependencies；
+//   - 由能力声明推导的边：插件 requires.capabilities 里的能力，其提供方插件自动成为依赖
+//     （能力 → 提供方是清单里 contributes.capabilities 声明出来的，不是手写的插件↔插件边）。
+//
+// 能力没有提供方 = 构建失败（缺依赖不能构建），报出缺哪个能力、哪个插件需要它。
+//
 // -check 只校验不写盘：按档案在内存里生成，与磁盘上的两个产物逐字节比对，
 // 不一致时打印差异的模块 key 与文件名并以退出码 1 结束。
 //
@@ -41,10 +48,30 @@ import (
 // 只取生成器需要的字段：其余字段（sourcePaths / exclusions / domains）由判据脚本与
 // 域架构门禁消费，同一份清单，多方读同一个事实。
 type pluginManifest struct {
-	APIVersion   string            `json:"apiVersion"`
-	ID           string            `json:"id"`
-	Kind         string            `json:"kind"`
-	Dependencies []json.RawMessage `json:"dependencies"`
+	APIVersion   string              `json:"apiVersion"`
+	ID           string              `json:"id"`
+	Kind         string              `json:"kind"`
+	Name         string              `json:"name"`
+	Dependencies []json.RawMessage   `json:"dependencies"`
+	Contributes  manifestContributes `json:"contributes"`
+	Requires     manifestRequires    `json:"requires"`
+}
+
+// manifestContributes 是 contributes 段里生成器要用到的部分。
+type manifestContributes struct {
+	Capabilities []pluginCapability `json:"capabilities"`
+}
+
+// manifestRequires 是清单里「我需要什么能力」：只有能力 id，提供方由能力声明推出。
+type manifestRequires struct {
+	Capabilities []string `json:"capabilities"`
+}
+
+// pluginCapability 是一条能力声明：id 是稳定标识；feature 绑回既有运行期开关 key，
+// 为空表示装配型能力（没有运行期开关，只随档位装载）。
+type pluginCapability struct {
+	ID      string `json:"id"`
+	Feature string `json:"feature"`
 }
 
 // pluginDependency 是一条依赖声明。清单里两种写法都接受：
@@ -55,11 +82,14 @@ type pluginDependency struct {
 	Optional bool   `json:"optional"`
 }
 
-// registry 是插件清单的全量视图：模块 key 集合（排序后即产物输出顺序）+ 依赖边。
+// registry 是插件清单的全量视图：模块 key 集合（排序后即产物输出顺序）+ 依赖边 + 能力声明。
 type registry struct {
-	keys     []string
-	manifest map[string]pluginManifest
-	deps     map[string][]pluginDependency
+	keys       []string
+	manifest   map[string]pluginManifest
+	deps       map[string][]pluginDependency
+	capability map[string][]pluginCapability // 插件 id → 它提供的能力
+	requires   map[string][]string           // 插件 id → 它需要的能力 id
+	provider   map[string]string             // 能力 id → 提供方插件 id
 }
 
 // profileFile 是 deploy/profiles/<profile>.json 的形态。
@@ -122,7 +152,7 @@ func run(profile string, check bool) error {
 	if err != nil {
 		return err
 	}
-	tsBytes := tsSource(resolved, reg.keys)
+	tsBytes := tsSource(resolved, reg)
 	artifacts := []generatedArtifact{
 		{rel: filepath.Join("backend", "internal", "app", "modules_generated.go"), content: goBytes},
 		{rel: filepath.Join("web", "src", "lib", "deploy-modules.generated.ts"), content: tsBytes},
@@ -214,7 +244,13 @@ func loadRegistry(root string) (registry, error) {
 	if err != nil {
 		return registry{}, fmt.Errorf("读取插件清单目录失败：%w", err)
 	}
-	reg := registry{manifest: map[string]pluginManifest{}, deps: map[string][]pluginDependency{}}
+	reg := registry{
+		manifest:   map[string]pluginManifest{},
+		deps:       map[string][]pluginDependency{},
+		capability: map[string][]pluginCapability{},
+		requires:   map[string][]string{},
+		provider:   map[string]string{},
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -244,12 +280,31 @@ func loadRegistry(root string) (registry, error) {
 		if err != nil {
 			return registry{}, fmt.Errorf("%s：%w", rel, err)
 		}
+		capabilities, err := parseCapabilities(rel, manifest.Contributes.Capabilities)
+		if err != nil {
+			return registry{}, err
+		}
+		requires, err := parseRequires(rel, manifest.Requires.Capabilities)
+		if err != nil {
+			return registry{}, err
+		}
 		if _, dup := reg.manifest[manifest.ID]; dup {
 			return registry{}, fmt.Errorf("插件 id %q 重复", manifest.ID)
 		}
+		for _, capability := range capabilities {
+			if owner, exists := reg.provider[capability.ID]; exists {
+				return registry{}, fmt.Errorf("%s 的能力 %q 已有提供方 %q，不能再由 %q 提供（能力 id 必须全局唯一）", rel, capability.ID, owner, manifest.ID)
+			}
+			reg.provider[capability.ID] = manifest.ID
+		}
 		reg.manifest[manifest.ID] = manifest
 		reg.deps[manifest.ID] = deps
+		reg.capability[manifest.ID] = capabilities
+		reg.requires[manifest.ID] = requires
 		reg.keys = append(reg.keys, manifest.ID)
+	}
+	if err := reg.deriveDependencies(); err != nil {
+		return registry{}, err
 	}
 	if len(reg.keys) == 0 {
 		return registry{}, fmt.Errorf("插件清单目录 %s 下没有任何插件", filepath.ToSlash(filepath.Join("deploy", "plugins")))
@@ -277,6 +332,82 @@ func parseDependencies(raw []json.RawMessage) ([]pluginDependency, error) {
 		deps = append(deps, asObject)
 	}
 	return deps, nil
+}
+
+// parseCapabilities 解析清单里的能力声明（contributes.capabilities）。
+// 每条能力必须有能力 id；feature 为空 = 装配型能力（没有运行期开关，只随档位装载）。
+func parseCapabilities(rel string, raw []pluginCapability) ([]pluginCapability, error) {
+	capabilities := make([]pluginCapability, 0, len(raw))
+	seen := map[string]bool{}
+	for index, capability := range raw {
+		id := strings.TrimSpace(capability.ID)
+		if id == "" {
+			return nil, fmt.Errorf("%s 的第 %d 条能力缺少 id", rel, index+1)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("%s 的能力 id %q 重复", rel, id)
+		}
+		seen[id] = true
+		capabilities = append(capabilities, pluginCapability{ID: id, Feature: strings.TrimSpace(capability.Feature)})
+	}
+	return capabilities, nil
+}
+
+// parseRequires 解析清单里的能力需求（requires.capabilities）：只有能力 id。
+func parseRequires(rel string, raw []string) ([]string, error) {
+	requires := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for index, capabilityID := range raw {
+		id := strings.TrimSpace(capabilityID)
+		if id == "" {
+			return nil, fmt.Errorf("%s 的 requires.capabilities 第 %d 条不是能力 id", rel, index+1)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("%s 的能力需求 %q 重复", rel, id)
+		}
+		seen[id] = true
+		requires = append(requires, id)
+	}
+	return requires, nil
+}
+
+// deriveDependencies 把「能力需求」推成插件间依赖边，并与清单里手写的 dependencies 取并集去重。
+// 能力没有提供方 = 构建失败：报出缺哪个能力、哪个插件需要它（缺依赖不能等到线上才发现）。
+func (reg *registry) deriveDependencies() error {
+	derived := map[string][]pluginDependency{}
+	for _, key := range reg.keys {
+		for _, capabilityID := range reg.requires[key] {
+			owner, exists := reg.provider[capabilityID]
+			if !exists {
+				return fmt.Errorf("插件 %q 需要的能力 %q 没有任何插件提供（核心能力不进 requires.capabilities）", key, capabilityID)
+			}
+			if owner == key {
+				continue // 自依赖不是依赖边
+			}
+			derived[key] = append(derived[key], pluginDependency{ID: owner})
+		}
+	}
+	for _, key := range reg.keys {
+		reg.deps[key] = mergeDependencies(reg.deps[key], derived[key])
+	}
+	return nil
+}
+
+// mergeDependencies 合并两组依赖：按 id 去重，必需依赖优先（可选依赖遇到同名必需依赖时升级为必需）。
+func mergeDependencies(base []pluginDependency, derived []pluginDependency) []pluginDependency {
+	merged := make([]pluginDependency, 0, len(base)+len(derived))
+	index := map[string]int{}
+	for _, dep := range append(append([]pluginDependency{}, base...), derived...) {
+		if at, exists := index[dep.ID]; exists {
+			if !dep.Optional {
+				merged[at].Optional = false
+			}
+			continue
+		}
+		index[dep.ID] = len(merged)
+		merged = append(merged, dep)
+	}
+	return merged
 }
 
 // resolveClosure 按清单的 dependencies 取传递闭包：
@@ -404,17 +535,85 @@ func goSource(pf profileFile, keys []string) ([]byte, error) {
 	return src, nil
 }
 
-func tsSource(pf profileFile, keys []string) []byte {
+func tsSource(pf profileFile, reg registry) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("// Code generated by cmd/deploy-profile; DO NOT EDIT.\n")
 	fmt.Fprintf(&buf, "// 部署档位：%s\n", pf.Profile)
 	fmt.Fprintf(&buf, "export const DEPLOY_PROFILE = %q;\n", pf.Profile)
 	buf.WriteString("export const DEPLOY_MODULES = {\n")
-	for _, key := range keys {
+	for _, key := range reg.keys {
 		fmt.Fprintf(&buf, "    %s: %t,\n", key, pf.Modules[key])
 	}
 	buf.WriteString("} as const;\n")
+	// 插件树：节点是插件，能力是节点内的条目，依赖边是节点之间的关系。
+	// 边由能力声明推导（requires.capabilities → 能力提供方），不是手写的插件↔插件边。
+	// 「本档位是否装载」读上面的 DEPLOY_MODULES（键 = 插件 id），本常量只描述结构。
+	// 排版按 prettier 的展开规则写死：对象与数组都换行展开，前端格式化检查不改它。
+	buf.WriteString("export const DEPLOY_PLUGIN_TREE = {\n")
+	buf.WriteString("    nodes: [\n")
+	for _, key := range reg.keys {
+		plugin := reg.manifest[key]
+		name := plugin.Name
+		if name == "" {
+			name = plugin.ID
+		}
+		fmt.Fprintf(&buf, "        {\n")
+		fmt.Fprintf(&buf, "            id: %q,\n", plugin.ID)
+		fmt.Fprintf(&buf, "            kind: %q,\n", plugin.Kind)
+		fmt.Fprintf(&buf, "            name: %q,\n", name)
+		fmt.Fprintf(&buf, "            capabilities: %s,\n", tsCapabilityList(reg.capability[key]))
+		fmt.Fprintf(&buf, "            dependencies: %s,\n", tsDependencyList(sortedDependencies(reg.deps[key])))
+		buf.WriteString("        },\n")
+	}
+	buf.WriteString("    ],\n")
+	buf.WriteString("} as const;\n")
 	return buf.Bytes()
+}
+
+// tsCapability 渲染一条能力：开关型带 feature（绑回既有运行期开关），装配型不带。
+func tsCapability(capability pluginCapability) string {
+	if capability.Feature == "" {
+		return fmt.Sprintf("{ id: %q }", capability.ID)
+	}
+	return fmt.Sprintf("{ id: %q, feature: %q }", capability.ID, capability.Feature)
+}
+
+// tsCapabilityList 渲染能力清单。排版照 prettier 的规则：空数组一行、一个元素一行、
+// 两个及以上元素换行展开——这样前端格式化检查不会改写生成物。
+func tsCapabilityList(capabilities []pluginCapability) string {
+	if len(capabilities) == 0 {
+		return "[]"
+	}
+	if len(capabilities) == 1 {
+		return fmt.Sprintf("[%s]", tsCapability(capabilities[0]))
+	}
+	items := make([]string, 0, len(capabilities))
+	for _, capability := range capabilities {
+		items = append(items, fmt.Sprintf("                %s,", tsCapability(capability)))
+	}
+	return "[\n" + strings.Join(items, "\n") + "\n            ]"
+}
+
+// tsDependencyList 渲染依赖边清单，排版规则同 tsCapabilityList。
+func tsDependencyList(dependencies []pluginDependency) string {
+	if len(dependencies) == 0 {
+		return "[]"
+	}
+	if len(dependencies) == 1 {
+		return fmt.Sprintf("[%q]", dependencies[0].ID)
+	}
+	items := make([]string, 0, len(dependencies))
+	for _, dependency := range dependencies {
+		items = append(items, fmt.Sprintf("                %q,", dependency.ID))
+	}
+	return "[\n" + strings.Join(items, "\n") + "\n            ]"
+}
+
+// sortedDependencies 按依赖 id 排序：同一份清单每次生成的产物必须逐字节一致。
+func sortedDependencies(deps []pluginDependency) []pluginDependency {
+	sorted := append([]pluginDependency{}, deps...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	return sorted
 }
 
 // writeGenerated 只在内容变化时落盘：同档位重跑不改写文件，便于用「未变化」自证幂等。

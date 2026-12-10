@@ -11,3 +11,69 @@ export const DEPLOY_MODULES = {
     traffic: true,
     workbench: true,
 } as const;
+export const DEPLOY_PLUGIN_TREE = {
+    nodes: [
+        {
+            id: "ark",
+            kind: "feature",
+            name: "方舟资产",
+            capabilities: [{ id: "ark-assets" }],
+            dependencies: [],
+        },
+        {
+            id: "drama",
+            kind: "feature",
+            name: "短剧",
+            capabilities: [{ id: "short-drama-creation", feature: "shortDramaEnabled" }],
+            dependencies: [],
+        },
+        {
+            id: "ecommerce",
+            kind: "feature",
+            name: "电商 Agent",
+            capabilities: [
+                { id: "ecommerce-agent", feature: "ecommerceEnabled" },
+                { id: "ecommerce-video", feature: "ecommerceVideoEnabled" },
+            ],
+            dependencies: ["workbench"],
+        },
+        {
+            id: "inspiration",
+            kind: "feature",
+            name: "灵感",
+            capabilities: [{ id: "inspiration-feed" }],
+            dependencies: [],
+        },
+        {
+            id: "poselib",
+            kind: "feature",
+            name: "姿势库",
+            capabilities: [{ id: "pose-library" }],
+            dependencies: [],
+        },
+        {
+            id: "teams",
+            kind: "feature",
+            name: "团队协作",
+            capabilities: [{ id: "team-space", feature: "teamsEnabled" }],
+            dependencies: [],
+        },
+        {
+            id: "traffic",
+            kind: "feature",
+            name: "访问统计",
+            capabilities: [{ id: "traffic-stats" }],
+            dependencies: [],
+        },
+        {
+            id: "workbench",
+            kind: "feature",
+            name: "创建台",
+            capabilities: [
+                { id: "image-generation", feature: "imageWorkbenchEnabled" },
+                { id: "video-generation", feature: "videoWorkbenchEnabled" },
+            ],
+            dependencies: [],
+        },
+    ],
+} as const;
