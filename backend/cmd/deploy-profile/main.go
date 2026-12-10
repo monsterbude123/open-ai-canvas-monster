@@ -42,6 +42,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	agentruntime "yingce/backend/internal/agent/runtime"
 )
 
 // pluginManifest 是 deploy/plugins/<id>/manifest.json 的形态。
@@ -82,9 +84,12 @@ type pluginDependency struct {
 	Optional bool   `json:"optional"`
 }
 
-// registry 是插件清单的全量视图：模块 key 集合（排序后即产物输出顺序）+ 依赖边 + 能力声明。
+// registry 是插件清单的全量视图：插件 id 集合 + 档位模块 key 集合 + 依赖边 + 能力声明。
 type registry struct {
-	keys       []string
+	// keys 是**档位模块 key**（kind: feature 的清单）：档位档案与模块表只用它。
+	keys []string
+	// pluginKeys 是**全部插件 id**（含 kind: core-plugin）：插件树用它。
+	pluginKeys []string
 	manifest   map[string]pluginManifest
 	deps       map[string][]pluginDependency
 	capability map[string][]pluginCapability // 插件 id → 它提供的能力
@@ -301,14 +306,27 @@ func loadRegistry(root string) (registry, error) {
 		reg.deps[manifest.ID] = deps
 		reg.capability[manifest.ID] = capabilities
 		reg.requires[manifest.ID] = requires
-		reg.keys = append(reg.keys, manifest.ID)
+		reg.pluginKeys = append(reg.pluginKeys, manifest.ID)
 	}
 	if err := reg.deriveDependencies(); err != nil {
 		return registry{}, err
 	}
-	if len(reg.keys) == 0 {
+	if len(reg.pluginKeys) == 0 {
 		return registry{}, fmt.Errorf("插件清单目录 %s 下没有任何插件", filepath.ToSlash(filepath.Join("deploy", "plugins")))
 	}
+	// 档位模块位只给 kind: feature 的清单。核心插件（kind: core-plugin）随部署常驻：
+	// 它没有「关档即不装配」这层语义（关掉 Agent 执行体等于关掉 Agent 能力，
+	// 而 Agent 是任何档位都要的），它的可切换性在运行期。
+	// 所以它不占档位模块位：档位档案、模块表与模块计数都只认 feature 类清单。
+	for _, key := range reg.pluginKeys {
+		if reg.manifest[key].Kind == "feature" {
+			reg.keys = append(reg.keys, key)
+		}
+	}
+	if len(reg.keys) == 0 {
+		return registry{}, fmt.Errorf("插件清单目录 %s 下没有任何业务插件（kind: feature）", filepath.ToSlash(filepath.Join("deploy", "plugins")))
+	}
+	sort.Strings(reg.pluginKeys)
 	sort.Strings(reg.keys)
 	return reg, nil
 }
@@ -375,7 +393,7 @@ func parseRequires(rel string, raw []string) ([]string, error) {
 // 能力没有提供方 = 构建失败：报出缺哪个能力、哪个插件需要它（缺依赖不能等到线上才发现）。
 func (reg *registry) deriveDependencies() error {
 	derived := map[string][]pluginDependency{}
-	for _, key := range reg.keys {
+	for _, key := range reg.pluginKeys {
 		for _, capabilityID := range reg.requires[key] {
 			owner, exists := reg.provider[capabilityID]
 			if !exists {
@@ -387,7 +405,7 @@ func (reg *registry) deriveDependencies() error {
 			derived[key] = append(derived[key], pluginDependency{ID: owner})
 		}
 	}
-	for _, key := range reg.keys {
+	for _, key := range reg.pluginKeys {
 		reg.deps[key] = mergeDependencies(reg.deps[key], derived[key])
 	}
 	return nil
@@ -547,11 +565,20 @@ func tsSource(pf profileFile, reg registry) []byte {
 	buf.WriteString("} as const;\n")
 	// 插件树：节点是插件，能力是节点内的条目，依赖边是节点之间的关系。
 	// 边由能力声明推导（requires.capabilities → 能力提供方），不是手写的插件↔插件边。
-	// 「本档位是否装载」读上面的 DEPLOY_MODULES（键 = 插件 id），本常量只描述结构。
+	// 「本档位是否装载」读上面的 DEPLOY_MODULES（键 = 插件 id），本常量只描述结构；
+	// 核心插件（kind: core-plugin）随部署常驻，不在 DEPLOY_MODULES 里（它不占档位模块位）。
+	// 候选执行体与默认执行体来自运行期注册表（单一来源）：改了注册表忘了重新生成，
+	// 构建期的逐字对账就会红。
 	// 排版按 prettier 的展开规则写死：对象与数组都换行展开，前端格式化检查不改它。
 	buf.WriteString("export const DEPLOY_PLUGIN_TREE = {\n")
+	fmt.Fprintf(&buf, "    defaultExecutionBody: %q,\n", agentruntime.DefaultRuntime())
+	buf.WriteString("    executionBodies: [\n")
+	for _, descriptor := range agentruntime.ListRuntimeDescriptors() {
+		fmt.Fprintf(&buf, "        { key: %q, displayName: %q, type: %q, integration: %q },\n", descriptor.Key, descriptor.DisplayName, descriptor.Type, descriptor.Integration)
+	}
+	buf.WriteString("    ],\n")
 	buf.WriteString("    nodes: [\n")
-	for _, key := range reg.keys {
+	for _, key := range reg.pluginKeys {
 		plugin := reg.manifest[key]
 		name := plugin.Name
 		if name == "" {

@@ -64,7 +64,9 @@ export function pluginFullyEnabled(node: PluginTreeNode, features: FeatureAvaila
 
 /** 节点状态：装配位 → 依赖是否满足 → 可开关。 */
 export function pluginNodeState(node: PluginTreeNode, byId: Map<string, PluginTreeNode>, modules: Readonly<Record<string, boolean>>, features: FeatureAvailability): PluginNodeState {
-    if (!modules[node.id]) return "notLoaded";
+    // 核心插件（kind: core-plugin）随部署常驻：它不占档位模块位，所以不在档位模块表里——
+    // 那不是「本档位未装载」。它的可切换性在运行期（每个执行体各自的启用配置）。
+    if (node.kind !== "core-plugin" && !modules[node.id]) return "notLoaded";
     if (!pluginRuntimeFlags(node).length) return "assembly";
     for (const dependencyId of node.dependencies) {
         const dependency = byId.get(dependencyId);

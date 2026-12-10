@@ -12,7 +12,22 @@ export const DEPLOY_MODULES = {
     workbench: true,
 } as const;
 export const DEPLOY_PLUGIN_TREE = {
+    defaultExecutionBody: "pi",
+    executionBodies: [
+        { key: "dramagon", displayName: "Dramagon", type: "builtin", integration: "ready" },
+        { key: "pi", displayName: "Pi", type: "builtin", integration: "ready" },
+        { key: "claude-code", displayName: "Claude Code", type: "cli", integration: "pending" },
+        { key: "codex", displayName: "Codex", type: "cli", integration: "pending" },
+        { key: "dsh", displayName: "DSH", type: "cli", integration: "ready" },
+    ],
     nodes: [
+        {
+            id: "agents-runtime",
+            kind: "core-plugin",
+            name: "Agent 执行体",
+            capabilities: [{ id: "agent-runtime" }],
+            dependencies: [],
+        },
         {
             id: "ark",
             kind: "feature",

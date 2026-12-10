@@ -35,8 +35,15 @@ const ALLOWED_KINDS = new Set(["feature", "core-plugin"]);
 
 /**
  * 读插件清单全量视图。
+ *
+ * 两类插件，两种语义（清单的 kind 划分，不是新造的机制）：
+ *   - kind: feature      —— 业务插件：占**档位模块位**（档位档案逐个 true/false、关档即不装配）。
+ *   - kind: core-plugin  —— 核心插件：随部署常驻，不占档位模块位（可切换性在运行期）。
+ * 所以这里对外给两套 id 集合：keys（档位模块）与 pluginIds（全部插件），
+ * 调用方不必各自按目录名猜哪个是哪个。
+ *
  * @param {string} repoRoot 仓库根目录
- * @returns {{ plugins: Array<object>, byId: Map<string, object>, keys: string[] }}
+ * @returns {{ plugins: Array<object>, byId: Map<string, object>, keys: string[], pluginIds: string[] }}
  */
 export function loadPluginRegistry(repoRoot) {
     const dir = join(repoRoot, PLUGIN_DIR);
@@ -84,7 +91,9 @@ export function loadPluginRegistry(repoRoot) {
     }
     if (plugins.length === 0) throw new Error(`${PLUGIN_DIR} 下没有任何插件清单`);
     plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return { plugins, byId, keys: plugins.map((plugin) => plugin.id) };
+    // 档位模块位只给业务插件（kind: feature）：核心插件随部署常驻，不进档位档案与模块表。
+    const keys = plugins.filter((plugin) => plugin.kind === "feature").map((plugin) => plugin.id);
+    return { plugins, byId, keys, pluginIds: plugins.map((plugin) => plugin.id) };
 }
 
 /**
@@ -126,12 +135,16 @@ function readRequires(rel, raw) {
 /**
  * 域规则表：域 key → 源码归属判定（目录前缀 / 文件名域前缀 / 显式路径清单 / 排除项）。
  * 形状与判据脚本、守卫测试原先各自手写的那份一致，只是数据来源换成清单。
+ *
+ * 只收业务插件（kind: feature）：核心插件随部署常驻、没有可关档的域归属，
+ * 也不占档位模块位——一处过滤，判据脚本与矩阵脚本自动只含业务插件。
  * @param {string} repoRoot 仓库根目录
  */
 export function loadDomainRules(repoRoot) {
     const { plugins } = loadPluginRegistry(repoRoot);
     const rules = {};
     for (const plugin of plugins) {
+        if (plugin.kind !== "feature") continue;
         rules[plugin.id] = {
             dirs: plugin.sourcePaths.dirs,
             namePrefixes: plugin.sourcePaths.namePrefixes,

@@ -34,7 +34,10 @@ export default function PluginMarketPage() {
     const nodes = DEPLOY_PLUGIN_TREE.nodes;
     const byId = useMemo(() => new Map<string, PluginTreeNode>(nodes.map((node) => [node.id, node])), [nodes]);
     const selected = selectedId ? (byId.get(selectedId) ?? null) : null;
-    const loadedCount = nodes.filter((node) => DEPLOY_MODULES[node.id]).length;
+    // 档位模块表里只有业务插件（kind: feature）：核心插件随部署常驻，不占档位模块位。
+    const modules: Readonly<Record<string, boolean>> = DEPLOY_MODULES;
+    const moduleCount = Object.keys(modules).length;
+    const loadedCount = Object.values(modules).filter(Boolean).length;
 
     const load = useCallback(
         async (initial = false) => {
@@ -97,7 +100,7 @@ export default function PluginMarketPage() {
             scroll
             actions={
                 <div className="flex items-center gap-2">
-                    <AdminStatusBadge label={`${loadedCount} / ${nodes.length} 个插件本档位已装载`} tone="neutral" />
+                    <AdminStatusBadge label={`${loadedCount} / ${moduleCount} 个业务插件本档位已装载`} tone="neutral" />
                     <button type="button" className="admin-icon-button shrink-0" aria-label="刷新状态" disabled={loading || Boolean(savingId)} onClick={() => void load(false)}>
                         <RefreshCw className={cn("size-4", refreshing && "animate-spin")} aria-hidden="true" />
                     </button>
