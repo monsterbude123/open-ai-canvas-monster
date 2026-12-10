@@ -1,5 +1,6 @@
-import { ChevronDown, ChevronRight, CornerDownRight } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, CornerDownRight, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
+import { Link } from "react-router";
 
 import { DEPLOY_MODULES, DEPLOY_PLUGIN_TREE } from "@/lib/deploy-modules.generated";
 import { Switch } from "@/pages/admin/ui/controls";
@@ -100,6 +101,30 @@ const KIND_LABELS: Record<string, string> = { feature: "业务插件", "core-plu
 /** 层级缩进：宽屏缩进画依赖连线，窄屏收成扁平列表（依赖信息仍在行内，不丢）。 */
 const INDENT_CLASSES = ["", "sm:ml-6", "sm:ml-12"];
 
+/**
+ * 一个候选执行体在市场树里的读模型：编译期事实（生成物里的候选清单）与运行期状态
+ * （既有执行体清单）由页面合成，树组件只负责渲染。
+ */
+export type ExecutionBodyRow = {
+    key: string;
+    displayName: string;
+    /** 内置执行体 / 适配 CLI。 */
+    type: string;
+    /** ready = 已接入生产路径；pending = 候选，适配器尚未接入。 */
+    integration: string;
+    /** 运行期状态标签（既有 6 态闭集里的标签，不新造状态）。 */
+    label: string;
+    tone: "success" | "warning" | "neutral" | "info" | "error";
+    /** 还差什么（既有 runtimeState 的 blockers）。 */
+    blockers: string[];
+    /** 下一步提示。 */
+    next: string;
+    /** 当前默认执行体（默认值的唯一来源是生成物里的 defaultExecutionBody）。 */
+    isDefault: boolean;
+    /** 运行期状态读到了吗（false = 清单读取失败：状态未知，不等于「不可用」）。 */
+    statusKnown: boolean;
+};
+
 export function PluginMarketTree({
     nodes = DEPLOY_PLUGIN_TREE.nodes,
     modules = DEPLOY_MODULES,
@@ -108,6 +133,9 @@ export function PluginMarketTree({
     onSelect,
     onTogglePlugin,
     savingId,
+    executionBodies,
+    runtimeError,
+    onRetryRuntime,
 }: {
     nodes?: readonly PluginTreeNode[];
     modules?: Readonly<Record<string, boolean>>;
@@ -117,14 +145,35 @@ export function PluginMarketTree({
     /** 插件总开关：一次改掉该插件提供的全部能力开关（含嵌套子行那种）。 */
     onTogglePlugin?: (node: PluginTreeNode, enabled: boolean) => void;
     savingId?: string;
+    /** 候选执行体（页面合成：生成物的候选清单 + 运行期状态）。 */
+    executionBodies?: readonly ExecutionBodyRow[];
+    /** 执行体清单读取失败：显示「读取失败」+ 重试，不显示成「不可用」。 */
+    runtimeError?: string;
+    onRetryRuntime?: () => void;
 }) {
     const byId = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const roots = useMemo(() => pluginTreeRoots(nodes), [nodes]);
+    // 候选执行体挂在核心插件节点下（核心插件随部署常驻，不占档位模块位）。
+    const corePluginId = useMemo(() => nodes.find((node) => node.kind === "core-plugin")?.id, [nodes]);
 
     return (
         <ul className="flex flex-col gap-1" aria-label="部署插件依赖树">
             {roots.map((root) => (
-                <PluginTreeBranch key={root.id} node={root} depth={0} byId={byId} modules={modules} features={features} selectedId={selectedId} onSelect={onSelect} onTogglePlugin={onTogglePlugin} savingId={savingId} />
+                <PluginTreeBranch
+                    key={root.id}
+                    node={root}
+                    depth={0}
+                    byId={byId}
+                    modules={modules}
+                    features={features}
+                    selectedId={selectedId}
+                    onSelect={onSelect}
+                    onTogglePlugin={onTogglePlugin}
+                    savingId={savingId}
+                    executionBodies={root.id === corePluginId ? executionBodies : undefined}
+                    runtimeError={root.id === corePluginId ? runtimeError : undefined}
+                    onRetryRuntime={onRetryRuntime}
+                />
             ))}
         </ul>
     );
@@ -140,6 +189,9 @@ function PluginTreeBranch({
     onSelect,
     onTogglePlugin,
     savingId,
+    executionBodies,
+    runtimeError,
+    onRetryRuntime,
 }: {
     node: PluginTreeNode;
     depth: number;
@@ -150,6 +202,9 @@ function PluginTreeBranch({
     onSelect?: (node: PluginTreeNode) => void;
     onTogglePlugin?: (node: PluginTreeNode, enabled: boolean) => void;
     savingId?: string;
+    executionBodies?: readonly ExecutionBodyRow[];
+    runtimeError?: string;
+    onRetryRuntime?: () => void;
 }) {
     const [expanded, setExpanded] = useState(true);
     const state = pluginNodeState(node, byId, modules, features);
@@ -161,11 +216,12 @@ function PluginTreeBranch({
     const enabled = switchable && flags.every((flag) => features[flag]);
     const children = node.dependencies.map((id) => byId.get(id)).filter((item): item is PluginTreeNode => Boolean(item));
     const selected = selectedId === node.id;
+    const defaultBody = executionBodies?.find((row) => row.isDefault);
 
     return (
         <li className="flex flex-col">
             <div className="flex items-start gap-2 rounded-md px-2 py-1.5" style={selected ? { background: "var(--admin-row-hover)" } : undefined}>
-                {children.length ? (
+                {children.length || executionBodies?.length ? (
                     <button type="button" className="mt-0.5 shrink-0 text-[var(--admin-text-muted)]" aria-expanded={expanded} aria-label={`${node.name} 的依赖`} onClick={() => setExpanded((value) => !value)}>
                         {expanded ? <ChevronDown className="size-4" aria-hidden="true" /> : <ChevronRight className="size-4" aria-hidden="true" />}
                     </button>
@@ -181,12 +237,19 @@ function PluginTreeBranch({
                     {depth > 0 ? <span className="text-xs text-[var(--admin-text-muted)]">依赖</span> : null}
                     {/* 折叠时依赖信息仍留在行内：窄屏退化成列表也不丢依赖。 */}
                     {!expanded && children.length ? <span className="truncate text-xs text-[var(--admin-text-secondary)]">依赖 {children.map((child) => child.name).join("、")}</span> : null}
+                    {/* 候选执行体的摘要同样留在行内：折叠时也看得见有几个、默认是谁。 */}
+                    {!expanded && executionBodies?.length ? (
+                        <span className="truncate text-xs text-[var(--admin-text-secondary)]">
+                            {executionBodies.length} 个候选执行体，当前默认 {defaultBody?.displayName ?? "未指定"}
+                        </span>
+                    ) : null}
                 </button>
                 <div className="flex shrink-0 items-center gap-2">
                     <AdminStatusBadge label={badge.label} tone={badge.tone} />
                     {switchable ? <Switch checked={enabled} loading={savingId === node.id} disabled={Boolean(savingId)} onChange={(checked) => onTogglePlugin?.(node, checked)} aria-label={`${node.name} 的全部能力总开关`} /> : null}
                 </div>
             </div>
+            {expanded && executionBodies?.length ? <ExecutionBodyGroup rows={executionBodies} runtimeError={runtimeError} onRetry={onRetryRuntime} /> : null}
             {expanded && children.length ? (
                 <ul className="mt-1 ml-2 flex flex-col gap-1 border-l pl-3" style={{ borderColor: "var(--admin-border)" }}>
                     {children.map((child) => (
@@ -195,5 +258,48 @@ function PluginTreeBranch({
                 </ul>
             ) : null}
         </li>
+    );
+}
+
+/**
+ * 候选执行体分组：市场页**只读**——展示接入态、可用性与「还差什么」，
+ * 配置入口只有既有执行体管理页那一个（同一个配置不出现两个入口）。
+ */
+function ExecutionBodyGroup({ rows, runtimeError, onRetry }: { rows: readonly ExecutionBodyRow[]; runtimeError?: string; onRetry?: () => void }) {
+    const defaultBody = rows.find((row) => row.isDefault);
+    return (
+        <div className="mt-1 ml-2 flex flex-col gap-1.5 border-l pl-3" style={{ borderColor: "var(--admin-border)" }}>
+            <p className="text-xs text-[var(--admin-text-secondary)]">当前默认：{defaultBody ? `${defaultBody.displayName}（${defaultBody.key}）` : "未指定"}</p>
+            {runtimeError ? (
+                <div className="flex items-center gap-2 text-xs" role="alert" style={{ color: "var(--admin-status-error)" }}>
+                    <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>读取失败：执行体状态读不到（读不到不等于不可用）。</span>
+                    {onRetry ? (
+                        <button type="button" className="admin-icon-button shrink-0" aria-label="重新读取执行体状态" onClick={onRetry}>
+                            <RefreshCw className="size-3.5" aria-hidden="true" />
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
+            <ul className="flex flex-col gap-1.5">
+                {rows.map((row) => (
+                    <li key={row.key} className="flex flex-col gap-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <strong className="text-sm">{row.displayName}</strong>
+                            {row.isDefault ? <span className="text-xs text-[var(--admin-text-secondary)]">当前默认</span> : null}
+                            {row.statusKnown ? <AdminStatusBadge label={row.label} tone={row.tone} /> : null}
+                        </div>
+                        <span className="text-xs text-[var(--admin-text-muted)]">
+                            {row.type === "builtin" ? "内置执行体" : "适配 CLI"} · {row.integration === "ready" ? "已接入生产路径" : "候选，适配器尚未接入"}
+                        </span>
+                        {row.blockers.length ? <span className="text-xs text-[var(--admin-text-secondary)]">还差什么：{row.blockers.join("、")}</span> : null}
+                        {row.next ? <span className="text-xs text-[var(--admin-text-secondary)]">下一步：{row.next}</span> : null}
+                    </li>
+                ))}
+            </ul>
+            <Link to="/admin/agent-runtimes" className="text-xs" style={{ color: "var(--admin-accent)" }}>
+                在「Agent 运行时」页配置执行体
+            </Link>
+        </div>
     );
 }
