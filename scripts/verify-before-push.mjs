@@ -138,13 +138,18 @@ if (wantBackend) {
         console.error("✗ 有后端改动，但本机没有可用的 go；请安装 backend/go.mod 要求的 Go 版本。");
         process.exit(1);
     }
-    // pi runtime 已随 be6e0033 从仓库退役（phase 01 遗留）：目录不在时只跳过这一项。
-    // 不能让 readdirSync 在任务组装阶段把整个脚本带崩——gofmt 与 test 分片才是这脚本的主体。
+    // pi 执行进程（上游默认执行体）：目录与依赖都在才跑它的 node --test。
+    // 依赖没装时要**明确说没跑**，不能让它报一个「模块找不到」的假红，也不能假装通过。
     if (existsSync(PI_RUNTIME)) {
-        tasks.push({ name: "backend:pi-runtime", cwd: PI_RUNTIME, cmd: "node", args: ["--test", ...readdirSync(PI_RUNTIME).filter((file) => file.endsWith(".test.mjs")).sort()], weight: 50 });
+        if (existsSync(path.join(PI_RUNTIME, "node_modules"))) {
+            tasks.push({ name: "backend:pi-runtime", cwd: PI_RUNTIME, cmd: "node", args: ["--test", ...readdirSync(PI_RUNTIME).filter((file) => file.endsWith(".test.mjs")).sort()], weight: 50 });
+        } else {
+            console.log("  跳过 backend:pi-runtime：pi 依赖未安装（cd backend/agent-runtime/pi && npm ci --omit=dev --ignore-scripts 后再跑）");
+            skipped.push("backend:pi-runtime（pi 依赖未安装：node_modules 不存在）");
+        }
     } else {
-        console.log("  跳过 backend:pi-runtime：backend/agent-runtime/pi 已随 be6e0033 退役，本机无该目录");
-        skipped.push("backend:pi-runtime（backend/agent-runtime/pi 不存在：已随 be6e0033 退役）");
+        console.log("  跳过 backend:pi-runtime：本机无 backend/agent-runtime/pi 目录");
+        skipped.push("backend:pi-runtime（backend/agent-runtime/pi 不存在）");
     }
     tasks.push({
         name: "backend:gofmt",

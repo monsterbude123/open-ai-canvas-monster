@@ -228,9 +228,7 @@ const LibTVImportDialog = lazy(() => import("./components/libtv-import-dialog").
 declare const __M_POSELIB__: boolean;
 
 // 姿势库弹窗属姿势库域：档位装载时才有，import() 也只在装载分支里登记。
-const CanvasPoseLibraryModal = __M_POSELIB__
-    ? lazy(() => import("@/components/canvas/canvas-pose-library-modal").then((module) => ({ default: module.CanvasPoseLibraryModal })))
-    : null;
+const CanvasPoseLibraryModal = __M_POSELIB__ ? lazy(() => import("@/components/canvas/canvas-pose-library-modal").then((module) => ({ default: module.CanvasPoseLibraryModal }))) : null;
 
 const TapNowImportDialog = lazy(() => import("./components/tapnow-import-dialog").then((module) => ({ default: module.TapNowImportDialog })));
 
@@ -4085,13 +4083,7 @@ function CanvasViewportPage() {
                                 }}
                                 onClose={closeAssetPicker}
                             />
-                            {CanvasPoseLibraryModal ? (
-                                <CanvasPoseLibraryModal
-                                    open={Boolean(poseLibraryRequest)}
-                                    onClose={() => setPoseLibraryRequest(null)}
-                                    onInsert={(payloads) => handleAssetsInsert(payloads, poseLibraryRequest?.position)}
-                                />
-                            ) : null}
+                            {CanvasPoseLibraryModal ? <CanvasPoseLibraryModal open={Boolean(poseLibraryRequest)} onClose={() => setPoseLibraryRequest(null)} onInsert={(payloads) => handleAssetsInsert(payloads, poseLibraryRequest?.position)} /> : null}
                             <CanvasCharacterLibraryModal
                                 open={characterLibraryOpen}
                                 imageResourceId={resourceIdFromStorageKey(selectedCharacterImage?.metadata?.storageKey) || undefined}

@@ -18,9 +18,7 @@ import "./feature-availability-panel.css";
 declare const __M_INSPIRATION__: boolean;
 
 // 灵感上新行属灵感域的 feed 半（可摘）：域关闭时这一行连同它的 chunk 一起不存在。
-const InspirationFeedRow = __M_INSPIRATION__
-    ? lazy(() => import("./inspiration-feed-row").then((module) => ({ default: module.InspirationFeedRow })))
-    : null;
+const InspirationFeedRow = __M_INSPIRATION__ ? lazy(() => import("./inspiration-feed-row").then((module) => ({ default: module.InspirationFeedRow }))) : null;
 
 type FeatureKey =
     | "shortDramaEnabled"
