@@ -150,7 +150,69 @@ node scripts/verify-feature-flag-runtime.mjs --base http://127.0.0.1:8080 \
    否则「插件清单」与「产物」分叉——同 §1.2 的假开关（`poselib`）。
 2. **被关域的专属产物残留必须为 0**：判据脚本见 §三。
 
-## 五、常见误判
+## 五、防复发门禁：默认档位对上游无感
+
+2026-12 的一次事故把两类改动放了过去：**默认档位里的域被悄悄改掉**，以及**既有功能文件被删掉**。
+根因是生成器只要求档位档案「恰好登记每个 key」（**值可以是 false**），文件删除也没有任何登记点。
+本节写三条契约与两道门禁。
+
+### 5.1 三条契约
+
+1. **默认档位对上游无感**：`deploy/profiles/full.json` 是默认部署，它的功能集合必须与上游一致。
+2. **默认档位必须全开**：`full.json` 的 `modules` 里每个 key 都必须是 `true`——
+   把某个域改成 false 等于「默认部署下线了该域」，而用户在界面上看不出任何变化。
+3. **删除与重命名必须登记**：相对基准线被删掉的文件，必须在 `deploy/removals.json` 的 `removals` 段
+   有登记项；上游可见路径被改名，必须在 `renames` 段登记。
+
+### 5.2 登记表在哪、怎么写
+
+`deploy/removals.json` 分两段：
+
+- `removals`：相对基准线**实际被删掉的文件**（重命名不算删除——文件被搬到别处是加法）。每条写
+  `path` / `reason` / `rollback` / `movedTo`；
+- `renames`：上游可见路径被改名的（`path` = 旧路径，`renamedTo` = 新路径）。每条写
+  `path` / `renamedTo` / `reason` / `rollback`。
+
+两段的 `reason` 与 `rollback` 都不得为空——空登记等于把门禁架空（`renames` 段尤其危险：
+它本身就是一条「加条目即放宽判定」的通道）。
+**加条目是维护者的动作**：脚本只读登记表，不自动追加。
+不再对应任何差集的条目只提示不判红（上游推进后差集会自然缩小）。
+
+### 5.3 判据命令
+
+```bash
+# 负例自检：门禁自己必须真会红（自检红 = 自检通过）
+node scripts/verify-no-silent-removal.mjs --self-test
+node scripts/verify-default-profile-parity.mjs --self-test
+
+# 实跑。上游参考线的解析顺序：YINGCE_UPSTREAM_REF → 仓库既有的 refs/remotes/854771076/main
+# → 都没有就 SKIP 退出 0（判据要能区分「没跑过」与「跑过且通过」）
+YINGCE_UPSTREAM_REF=854771076/main node scripts/verify-no-silent-removal.mjs
+YINGCE_UPSTREAM_REF=854771076/main node scripts/verify-default-profile-parity.mjs
+```
+
+`verify-default-profile-parity.mjs` 判三件事：**默认档位全开**、**上游入口不缺失**、
+**默认执行体是 pi**（读签入生成物里的 `defaultExecutionBody`，不写死字符串）。
+
+### 5.4 基准线取 merge base，不取上游 tip
+
+上游 tip 比我们多两天提交，直接比 tip 会把「我们还没合上游」误判成几百条删除
+（实测 763 条 vs 真实 2 条）。所以基准是 `git merge-base HEAD <上游参考线>`——
+我们与上游线的**共同祖先**。
+
+### 5.5 不对称判定：缺失判红，新增只提示
+
+上游有而我们没有的入口 → **判红**（默认部署的功能集合少了东西）；我们多出来的入口 →
+**只提示不判红**：新增是加法，与「默认执行体保持 pi 是加法」同一条原则，但必须被列出来让人看见。
+
+### 5.6 CI 里怎么跑
+
+`quality.yml` 的后端分片（`rest`）里：先把浅克隆的历史补齐（`git fetch --unshallow`），
+再把上游线取到临时 ref `refs/remotes/upstream/main`（不写入仓库的远端配置、不需要凭据），
+然后带 `YINGCE_UPSTREAM_REF=refs/remotes/upstream/main` 跑两个脚本与它们的 `--self-test`。
+**fetch 失败是工作流红，不是门禁跳过**——门禁静默跳过就等于没有这道门。
+
+## 六、常见误判
 
 | 现象 | 真因 | 别做的推断 |
 |---|---|---|

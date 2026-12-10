@@ -137,6 +137,33 @@ jobs:
         env:
           JUDGE_GATES: "1"
         run: node scripts/verify-judge-script-gates.mjs
+      # 防复发门禁：删除必须登记、默认档位必须全开且与上游逐项一致。
+      # 基准线取我们与上游线的**共同祖先**（merge-base），不是上游 tip：
+      # 上游 tip 比我们多两天提交，直接比 tip 会把「我们还没合上游」误判成几百条删除。
+      - name: Fetch upstream reference for parity gates
+        if: matrix.shard == 'rest'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          # 浅克隆（默认 fetch-depth 1）拿不到共同祖先，先把历史补齐。
+          if [ -f .git/shallow ]; then git fetch --unshallow --no-tags; fi
+          # 上游参考线取到临时 ref：不写入仓库的远端配置，也不需要凭据（公开仓库匿名可取）。
+          # fetch 失败即工作流红——门禁静默跳过就等于没有这道门。
+          git fetch --no-tags https://github.com/854771076/open-ai-canvas main:refs/remotes/upstream/main
+      - name: Verify removals registry and default profile parity
+        if: matrix.shard == 'rest'
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          YINGCE_UPSTREAM_REF: refs/remotes/upstream/main
+        run: |
+          set -euo pipefail
+          # 负例自检：门禁自己必须真会红（自检红 = 自检通过）。
+          node scripts/verify-no-silent-removal.mjs --self-test
+          node scripts/verify-default-profile-parity.mjs --self-test
+          node scripts/verify-no-silent-removal.mjs
+          node scripts/verify-default-profile-parity.mjs
       # 逐模块的档位体积与域缺席矩阵：每个域单独关掉后，它的专属入口必须从产物清单消失。
       # 判据 = 域专属入口残留数 = 0（脚本会真实改写生成产物并跑多次完整构建，结束时还原）。
       # 逐模块的档位体积与域缺席矩阵另开 deploy-matrix job（见文件末尾）：

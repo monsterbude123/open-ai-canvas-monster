@@ -31,7 +31,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { mergeBaseWith, readRemovalRegistry, resolveUpstreamRef } from "./verify-no-silent-removal.mjs";
 
@@ -261,4 +261,8 @@ function main() {
     }
 }
 
-main();
+// 作为模块被 import 时不跑判定（否则 import 就会连带执行门禁，
+// 上游参考线缺失时 skip() 还会把调用方的进程带走）。
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+    main();
+}
