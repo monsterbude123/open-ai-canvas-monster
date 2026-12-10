@@ -91,6 +91,9 @@ const OWNED_FILES = [
     "pages/canvas/index.tsx",
     "pages/canvas/use-canvas-project-lifecycle.ts",
     "pages/create/creation-recent-canvases.tsx",
+    // 灵感域 feed 半的核心侧文件：功能开放页按档位常量条件展开「灵感上新」行
+    // （__M_INSPIRATION__ 门控的 lazy import）。core 半（lib/inspirations/）常驻，不在此列。
+    "pages/admin/components/feature-availability-panel.tsx",
     // 02-04：方舟组的核心侧文件。域的客户端与设置页分栏改走核心网关 @/lib/workspace-ark，
     // 认证角标的纯派生规则归属重划到核心 @/lib/asset-certification（域内实现仍留域内）。
     "lib/workspace-ark.ts",

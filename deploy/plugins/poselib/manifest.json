@@ -7,9 +7,17 @@
   "dependencies": [],
   "contributes": {
     "sourcePaths": {
-      "dirs": ["src/pages/admin/pose-library/"],
-      "namePrefixes": ["pose-library", "poselib"],
-      "paths": []
+      "dirs": [
+        "src/pages/admin/pose-library/"
+      ],
+      "namePrefixes": [
+        "pose-library",
+        "poselib"
+      ],
+      "paths": [
+        "src/components/canvas/canvas-pose-library-modal.tsx",
+        "src/components/canvas/canvas-pose-library-modal.css"
+      ]
     },
     "exclusions": [],
     "domains": [

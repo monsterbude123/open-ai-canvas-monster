@@ -28,19 +28,20 @@ description: 当前项目已实现功能的手工验证清单与未确认边界
 - [ ] 明暗主题与窄屏下复看 personal 档位的侧栏与管理台行状态。
 - [ ] 确认「关掉某域可减小包体」这类说法已从档位相关文档与对外说明里清干净（档位不承诺包体收益）。
 
-## 合并主线（origin/main）时的一处功能取舍（2026-12-10）
+## 叶子域「可切换但不删除」：2026-12-10 的一次纠偏
 
-- 背景：本分支把**灵感叶子域物理搬出了编译树**（票 01-10，搬移记录见 `backend/internal/_detached/README.md`），
-  主线随后在同一条路径上新增了「灵感上新」功能（后端 `backend/internal/inspirations/{feed,service,sources,sync}.go`、
-  前端 `web/src/services/api/inspiration-feed.ts` 与管理台组件 `inspiration-feed-row.tsx`）。
-  合并时主线这批文件与本分支的「已搬出」撞在同一路径上：主线未改这批文件，
-  因此 git 按「本分支删除、主线未变」自动判为**删除**，合并树里既没有后端也没有前端。
-- 取舍：本分支**保留叶子域搬出**（恢复它等于撤销 01-10，personal 档位就裁不掉灵感域了），
-  连带后果是上游「灵感上新」的管理台入口（`功能开放 → 页面辅助 → 灵感上新`）**在本分支上没有**。
-  主线其余与灵感相关的能力（首页模式 灵感大厅/发现广场/双 Tab、`getPublicHomeHallConfig` 公开配置）**已完整保留**。
-- [ ] 若要恢复「灵感上新」：需回滚票 01-10（`git revert` 该提交）并把该功能重新落到「可摘半」形态，
-  而不是直接恢复主线路径的整包 —— 那是独立一票，不在本次合并范围内。
-
+- 背景：2026-12-05 的票 01-10 把**姿势库与灵感 feed 两个叶子域物理搬出了编译树**（连带删掉 33 个文件），
+  连带后果是上游既有的「灵感上新」管理台入口与整个姿势库功能从产品里消失。
+  这违背了《影策插件化原则》P2：档位关的是「装不装」，不是「有没有」。
+- 纠正：两个域已**回到编译树内**，改成由部署档位闸控制是否装配 ——
+  后端 `app/service.go` 的 `assembleLeafDomains()` 按 `ModuleEnabled("poselib"/"inspiration")` 决定是否实例化，
+  路由按域分组注册（`handler/api.go` 的 `registerPoselibDomain` / `registerInspirationFeedDomain`），
+  前端入口（管理台页、画布弹窗、灵感上新行）用构建期常量 `__M_POSELIB__` / `__M_INSPIRATION__` 门控动态 import。
+  **默认档位（full）下逐字等于上游行为**：姿势库、灵感上新都在。
+- 判据：`backend/internal/app/leaf_domain_toggle_test.go`（域在树内 + 闸门控装配）、
+  `backend/internal/handler/pose_library_profile_gate_test.go`（路由按档位在册/不注册）。
+- [ ] full 档位实例上确认：管理台「姿势库」页可打开、画布右键菜单有「姿势库」、功能开放页有「灵感上新」行。
+- [ ] personal 档位实例上确认：上述三处都不出现，被关域 URL 是规范的 404。
 
 ## 首页 SEO 与站点图标
 
