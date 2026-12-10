@@ -6,14 +6,21 @@
 //	go run ./cmd/deploy-profile -profile full
 //	go run ./cmd/deploy-profile -profile full -check
 //
-// 读 deploy/profiles/<profile>.json，写两个产物：
+// 读两处：
+//   - deploy/plugins/<id>/manifest.json —— **插件清单是唯一事实源**：有哪些插件、它们怎么依赖；
+//   - deploy/profiles/<profile>.json —— 这次部署启用哪些插件（只声明选择，不声明事实）。
+//
+// 写两个产物：
 //   - backend/internal/app/modules_generated.go（后端模块开关表）
 //   - web/src/lib/deploy-modules.generated.ts（前端 define 常量）
+//
+// 模块 key 集合来自清单，不再硬编码在代码里；档位里的启用集合会按清单的 dependencies
+// 取传递闭包（≈ mvn pom：配置了才有，依赖自动带上；依赖缺失即构建失败）。
 //
 // -check 只校验不写盘：按档案在内存里生成，与磁盘上的两个产物逐字节比对，
 // 不一致时打印差异的模块 key 与文件名并以退出码 1 结束。
 //
-// 同一档位重跑产物逐字节一致：键序固定，内容不含时间戳或版本号。
+// 同一档位重跑产物逐字节一致：键序固定（按 id 排序），内容不含时间戳或版本号。
 package main
 
 import (
@@ -30,17 +37,29 @@ import (
 	"strings"
 )
 
-// moduleKeys 是全仓统一的模块 key，顺序即产物中的输出顺序。
-// 固定顺序（而非 map 遍历）保证同档位重跑逐字节一致。
-var moduleKeys = []string{
-	"drama",
-	"ecommerce",
-	"teams",
-	"workbench",
-	"traffic",
-	"ark",
-	"poselib",
-	"inspiration",
+// pluginManifest 是 deploy/plugins/<id>/manifest.json 的形态。
+// 只取生成器需要的字段：其余字段（sourcePaths / exclusions / domains）由判据脚本与
+// 域架构门禁消费，同一份清单，多方读同一个事实。
+type pluginManifest struct {
+	APIVersion   string            `json:"apiVersion"`
+	ID           string            `json:"id"`
+	Kind         string            `json:"kind"`
+	Dependencies []json.RawMessage `json:"dependencies"`
+}
+
+// pluginDependency 是一条依赖声明。清单里两种写法都接受：
+//   - "workbench"（简写：必需依赖）
+//   - {"id": "workbench", "optional": true}（可选依赖：装了就带上，没装不阻断）
+type pluginDependency struct {
+	ID       string `json:"id"`
+	Optional bool   `json:"optional"`
+}
+
+// registry 是插件清单的全量视图：模块 key 集合（排序后即产物输出顺序）+ 依赖边。
+type registry struct {
+	keys     []string
+	manifest map[string]pluginManifest
+	deps     map[string][]pluginDependency
 }
 
 // profileFile 是 deploy/profiles/<profile>.json 的形态。
@@ -79,23 +98,38 @@ func run(profile string, check bool) error {
 		return fmt.Errorf("档位名非法：%q（只能是 deploy/profiles 下的文件名，不含路径分隔符）", profile)
 	}
 
-	pf, err := loadProfile(root, name)
+	reg, err := loadRegistry(root)
 	if err != nil {
 		return err
 	}
 
-	goBytes, err := goSource(pf)
+	pf, err := loadProfile(root, name)
 	if err != nil {
 		return err
 	}
-	tsBytes := tsSource(pf)
+	if err := validateModules(pf.Modules, reg.keys); err != nil {
+		return fmt.Errorf("%s：%w", filepath.Join("deploy", "profiles", name+".json"), err)
+	}
+
+	// 启用集合取依赖闭包：档位声明的是「这次要什么」，闭包把它依赖的一并带上。
+	enabled, err := resolveClosure(reg, pf.Modules)
+	if err != nil {
+		return err
+	}
+	resolved := profileFile{Profile: pf.Profile, Modules: enabled}
+
+	goBytes, err := goSource(resolved, reg.keys)
+	if err != nil {
+		return err
+	}
+	tsBytes := tsSource(resolved, reg.keys)
 	artifacts := []generatedArtifact{
 		{rel: filepath.Join("backend", "internal", "app", "modules_generated.go"), content: goBytes},
 		{rel: filepath.Join("web", "src", "lib", "deploy-modules.generated.ts"), content: tsBytes},
 	}
 
 	if check {
-		return checkGenerated(root, pf, artifacts)
+		return checkGenerated(root, resolved, reg.keys, artifacts)
 	}
 
 	for _, artifact := range artifacts {
@@ -105,8 +139,16 @@ func run(profile string, check bool) error {
 	}
 
 	fmt.Printf("档位 %s：\n", pf.Profile)
-	for _, key := range moduleKeys {
-		fmt.Printf("  %-12s %t\n", key, pf.Modules[key])
+	for _, key := range reg.keys {
+		state := "关"
+		if enabled[key] {
+			state = "开"
+		}
+		origin := ""
+		if !pf.Modules[key] && enabled[key] {
+			origin = "（由依赖带入）"
+		}
+		fmt.Printf("  %-12s %s%s\n", key, state, origin)
 	}
 	return nil
 }
@@ -164,6 +206,121 @@ func availableProfiles(root string) []string {
 	return names
 }
 
+// loadRegistry 读 deploy/plugins/<id>/manifest.json，返回插件清单的全量视图。
+// 清单是模块 key 的唯一来源：代码里不再硬编码任何 key 列表。
+func loadRegistry(root string) (registry, error) {
+	dir := filepath.Join(root, "deploy", "plugins")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return registry{}, fmt.Errorf("读取插件清单目录失败：%w", err)
+	}
+	reg := registry{manifest: map[string]pluginManifest{}, deps: map[string][]pluginDependency{}}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		rel := filepath.Join("deploy", "plugins", entry.Name(), "manifest.json")
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			return registry{}, fmt.Errorf("读取 %s 失败：%w", rel, err)
+		}
+		var manifest pluginManifest
+		if err := json.Unmarshal(raw, &manifest); err != nil {
+			return registry{}, fmt.Errorf("解析 %s 失败：%w", rel, err)
+		}
+		if manifest.ID == "" {
+			return registry{}, fmt.Errorf("%s 缺少 id 字段", rel)
+		}
+		if manifest.ID != entry.Name() {
+			return registry{}, fmt.Errorf("%s 的 id 是 %q，与目录名 %q 不一致", rel, manifest.ID, entry.Name())
+		}
+		if !strings.HasPrefix(manifest.APIVersion, "yingce.plugin/") {
+			return registry{}, fmt.Errorf("%s 的 apiVersion 是 %q，应为 yingce.plugin/vN", rel, manifest.APIVersion)
+		}
+		if manifest.Kind != "feature" && manifest.Kind != "core-plugin" {
+			return registry{}, fmt.Errorf("%s 的 kind 是 %q，只允许 feature 或 core-plugin", rel, manifest.Kind)
+		}
+		deps, err := parseDependencies(manifest.Dependencies)
+		if err != nil {
+			return registry{}, fmt.Errorf("%s：%w", rel, err)
+		}
+		if _, dup := reg.manifest[manifest.ID]; dup {
+			return registry{}, fmt.Errorf("插件 id %q 重复", manifest.ID)
+		}
+		reg.manifest[manifest.ID] = manifest
+		reg.deps[manifest.ID] = deps
+		reg.keys = append(reg.keys, manifest.ID)
+	}
+	if len(reg.keys) == 0 {
+		return registry{}, fmt.Errorf("插件清单目录 %s 下没有任何插件", filepath.ToSlash(filepath.Join("deploy", "plugins")))
+	}
+	sort.Strings(reg.keys)
+	return reg, nil
+}
+
+// parseDependencies 解析清单里的依赖声明：简写字符串或 {id, optional} 对象都接受。
+func parseDependencies(raw []json.RawMessage) ([]pluginDependency, error) {
+	deps := make([]pluginDependency, 0, len(raw))
+	for _, item := range raw {
+		var asString string
+		if err := json.Unmarshal(item, &asString); err == nil {
+			deps = append(deps, pluginDependency{ID: asString})
+			continue
+		}
+		var asObject pluginDependency
+		if err := json.Unmarshal(item, &asObject); err != nil {
+			return nil, fmt.Errorf("依赖声明格式不认识：%s（应为 \"<插件 id>\" 或 {\"id\":\"<插件 id>\",\"optional\":true}）", string(item))
+		}
+		if asObject.ID == "" {
+			return nil, fmt.Errorf("依赖声明缺少 id：%s", string(item))
+		}
+		deps = append(deps, asObject)
+	}
+	return deps, nil
+}
+
+// resolveClosure 按清单的 dependencies 取传递闭包：
+//   - 档位里显式启用的插件是根；
+//   - 根的必需依赖自动带上（≈ mvn pom 的传递依赖）；
+//   - 依赖指向不存在的插件 = 构建失败（缺依赖不能构建），可选依赖不存在时跳过；
+//   - 依赖环按已访问集合收敛，不无限展开。
+func resolveClosure(reg registry, enabled map[string]bool) (map[string]bool, error) {
+	resolved := map[string]bool{}
+	visiting := map[string]bool{}
+
+	var visit func(id string, required bool, from string) error
+	visit = func(id string, required bool, from string) error {
+		if _, ok := reg.manifest[id]; !ok {
+			if required {
+				return fmt.Errorf("依赖的插件 %q 不存在（来自 %s）", id, from)
+			}
+			return nil
+		}
+		if resolved[id] || visiting[id] {
+			return nil
+		}
+		visiting[id] = true
+		for _, dep := range reg.deps[id] {
+			if err := visit(dep.ID, !dep.Optional, id); err != nil {
+				return err
+			}
+		}
+		visiting[id] = false
+		resolved[id] = true
+		return nil
+	}
+
+	for _, key := range reg.keys {
+		if !enabled[key] {
+			continue
+		}
+		if err := visit(key, true, "档位配置"); err != nil {
+			return nil, err
+		}
+	}
+	return resolved, nil
+}
+
 func loadProfile(root, name string) (profileFile, error) {
 	path := filepath.Join(root, "deploy", "profiles", name+".json")
 	raw, err := os.ReadFile(path)
@@ -185,17 +342,15 @@ func loadProfile(root, name string) (profileFile, error) {
 	if pf.Profile != name {
 		return profileFile{}, fmt.Errorf("%s 的 profile 字段是 %q，应与档位名 %q 一致", relPath(root, path), pf.Profile, name)
 	}
-	if err := validateModules(pf.Modules); err != nil {
-		return profileFile{}, fmt.Errorf("%s：%w", relPath(root, path), err)
-	}
 	return pf, nil
 }
 
-// validateModules 要求恰好登记 moduleKeys 里的每个 key：多写或漏写都会让
+// validateModules 要求恰好登记清单里的每个插件 key：多写或漏写都会让
 // ModuleEnabled 的「未知 key 返回 false」静默关掉一个域，必须在生成期拦住。
-func validateModules(modules map[string]bool) error {
-	known := make(map[string]bool, len(moduleKeys))
-	for _, key := range moduleKeys {
+// key 集合来自插件清单，不来自代码里的硬编码列表。
+func validateModules(modules map[string]bool, keys []string) error {
+	known := make(map[string]bool, len(keys))
+	for _, key := range keys {
 		known[key] = true
 	}
 	var unknown, missing []string
@@ -204,7 +359,7 @@ func validateModules(modules map[string]bool) error {
 			unknown = append(unknown, key)
 		}
 	}
-	for _, key := range moduleKeys {
+	for _, key := range keys {
 		if _, ok := modules[key]; !ok {
 			missing = append(missing, key)
 		}
@@ -221,18 +376,19 @@ func validateModules(modules map[string]bool) error {
 	if len(missing) > 0 {
 		parts = append(parts, "缺少模块 key："+strings.Join(missing, "、"))
 	}
-	return fmt.Errorf("%s（必须恰好登记这 %d 个模块 key）", strings.Join(parts, "；"), len(moduleKeys))
+	return fmt.Errorf("%s（必须恰好登记清单里的这 %d 个插件 key）", strings.Join(parts, "；"), len(keys))
 }
 
-func goSource(pf profileFile) ([]byte, error) {
+func goSource(pf profileFile, keys []string) ([]byte, error) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "// Code generated by cmd/deploy-profile; DO NOT EDIT.\n")
 	fmt.Fprintf(&buf, "// 部署档位：%s\n", pf.Profile)
 	buf.WriteString("package app\n\n")
 	buf.WriteString("// EnabledModules 是编译期模块开关表：装配点按 key 判断是否装配对应域。\n")
 	buf.WriteString("// 运行时不读文件——档位在构建期定格（D-10：部署期 profile 决定「有什么」）。\n")
+	buf.WriteString("// key 集合来自 deploy/plugins/*/manifest.json（插件清单是唯一事实源）。\n")
 	buf.WriteString("var EnabledModules = map[string]bool{\n")
-	for _, key := range moduleKeys {
+	for _, key := range keys {
 		fmt.Fprintf(&buf, "\t%q: %t,\n", key, pf.Modules[key])
 	}
 	buf.WriteString("}\n\n")
@@ -248,13 +404,13 @@ func goSource(pf profileFile) ([]byte, error) {
 	return src, nil
 }
 
-func tsSource(pf profileFile) []byte {
+func tsSource(pf profileFile, keys []string) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("// Code generated by cmd/deploy-profile; DO NOT EDIT.\n")
 	fmt.Fprintf(&buf, "// 部署档位：%s\n", pf.Profile)
 	fmt.Fprintf(&buf, "export const DEPLOY_PROFILE = %q;\n", pf.Profile)
 	buf.WriteString("export const DEPLOY_MODULES = {\n")
-	for _, key := range moduleKeys {
+	for _, key := range keys {
 		fmt.Fprintf(&buf, "    %s: %t,\n", key, pf.Modules[key])
 	}
 	buf.WriteString("} as const;\n")
@@ -294,7 +450,7 @@ var moduleFlagPattern = regexp.MustCompile(`"?([A-Za-z_][A-Za-z0-9_]*)"?\s*:\s*(
 // checkGenerated 按档案在内存里生成两个产物，与磁盘上的文件逐字节比对：
 // 一致返回 nil，不一致打印差异的模块 key 与文件名并返回错误（调用方以退出码 1 结束）。
 // 它不写盘——门禁跑完不能改工作区。
-func checkGenerated(root string, pf profileFile, artifacts []generatedArtifact) error {
+func checkGenerated(root string, pf profileFile, keys []string, artifacts []generatedArtifact) error {
 	fmt.Printf("[check] 档位 %s\n", pf.Profile)
 	var mismatches []string
 	for _, artifact := range artifacts {
@@ -310,16 +466,16 @@ func checkGenerated(root string, pf profileFile, artifacts []generatedArtifact) 
 			fmt.Printf("[check] %s 一致\n", rel)
 			continue
 		}
-		keys := differingModuleKeys(disk, pf)
-		if len(keys) > 0 {
-			fmt.Printf("[check] %s 不一致：模块 key 不同：%s\n", rel, strings.Join(keys, "、"))
-			mismatches = append(mismatches, fmt.Sprintf("%s（模块 key 不同：%s）", rel, strings.Join(keys, "、")))
+		diff := differingModuleKeys(disk, pf, keys)
+		if len(diff) > 0 {
+			fmt.Printf("[check] %s 不一致：模块 key 不同：%s\n", rel, strings.Join(diff, "、"))
+			mismatches = append(mismatches, fmt.Sprintf("%s（模块 key 不同：%s）", rel, strings.Join(diff, "、")))
 			continue
 		}
 		fmt.Printf("[check] %s 不一致：内容与档案不同（模块 key 取值一致）\n", rel)
 		mismatches = append(mismatches, fmt.Sprintf("%s（内容与档案不同）", rel))
 	}
-	for _, key := range moduleKeys {
+	for _, key := range keys {
 		fmt.Printf("[check] module %s=%t\n", key, pf.Modules[key])
 	}
 	if len(mismatches) > 0 {
@@ -329,10 +485,10 @@ func checkGenerated(root string, pf profileFile, artifacts []generatedArtifact) 
 }
 
 // differingModuleKeys 比对磁盘产物与档案的模块取值，返回取值不同的 key（产物中缺失也算）。
-func differingModuleKeys(disk []byte, pf profileFile) []string {
+func differingModuleKeys(disk []byte, pf profileFile, keys []string) []string {
 	flags := parseModuleFlags(disk)
 	var diff []string
-	for _, key := range moduleKeys {
+	for _, key := range keys {
 		got, ok := flags[key]
 		if !ok {
 			diff = append(diff, fmt.Sprintf("%s（产物中缺失）", key))

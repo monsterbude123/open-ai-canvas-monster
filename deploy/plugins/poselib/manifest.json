@@ -1,0 +1,17 @@
+{
+  "apiVersion": "yingce.plugin/v3",
+  "id": "poselib",
+  "kind": "feature",
+  "name": "姿势库",
+  "description": "姿势库：站点姿势的导入解析、图片同步、用户目录与管理台维护。**实现待恢复**——2026-12-05 随叶子域「物理移出编译树」被删除（那等于功能下线，违背《影策插件化原则》P2）；恢复后本清单的 contributes 补齐源码路径与域登记。",
+  "dependencies": [],
+  "contributes": {
+    "sourcePaths": {
+      "dirs": [],
+      "namePrefixes": [],
+      "paths": []
+    },
+    "exclusions": [],
+    "domains": []
+  }
+}

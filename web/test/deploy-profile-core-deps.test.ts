@@ -17,7 +17,10 @@ import { join, posix, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { loadPluginRegistry } from "../../scripts/plugin-registry.mjs";
+
 const SRC_ROOT = fileURLToPath(new URL("../src", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const MAX_DEPTH = 12;
 const MAX_FILES = 4000;
 
@@ -36,54 +39,18 @@ type DomainRule = {
     exclusions: string[];
 };
 
-const DOMAINS: DomainRule[] = [
-    {
-        key: "drama",
-        gate: "__M_DRAMA__",
-        dirs: ["pages/projects/"],
-        namePrefixes: ["drama"],
-        // i18n 区域文案目录属核心 i18n 设施（裁决见 .planning/02-CONTEXT.md D-29）。
-        exclusions: ["i18n/messages/areas/drama/"],
-        paths: [],
-    },
-    {
-        key: "teams",
-        gate: "__M_TEAMS__",
-        dirs: [],
-        // 团队域的判定跟判据仪器同口径：文件名或目录名以 team 开头即属域内。
-        namePrefixes: ["team"],
-        exclusions: [],
-        paths: [],
-    },
-    {
-        key: "traffic",
-        gate: "__M_TRAFFIC__",
-        dirs: [],
-        // 访问统计域的判定跟判据仪器同口径：文件名以 traffic / site-traffic 开头即属域内。
-        namePrefixes: ["traffic", "site-traffic"],
-        exclusions: [],
-        paths: [],
-    },
-    {
-        key: "ark",
-        gate: "__M_ARK__",
-        dirs: [],
-        // 方舟域的判定跟判据仪器同口径：文件名以 ark 开头即属域内。
-        namePrefixes: ["ark"],
-        exclusions: [],
-        paths: [],
-    },
-    {
-        key: "inspiration",
-        gate: "__M_INSPIRATION__",
-        // 灵感域的可摘半：灵感大厅页面 + 它的专属 store / service（B4 归属裁决）。
-        // core 半 lib/inspirations/ 任何档位都装，**不**登记进来——登记了会把创作页打断。
-        dirs: ["pages/inspirations/"],
-        namePrefixes: ["inspiration-feed", "inspirationFeed"],
-        exclusions: [],
-        paths: ["stores/use-inspiration-store.ts", "services/inspiration-catalog.ts"],
-    },
-];
+// 域规则从插件清单读（deploy/plugins/*/manifest.json 是唯一事实源）：
+// 清单里的 contributes.sourcePaths 给出目录/前缀/显式路径，contributes.exclusions 给出排除项，
+// gate 常量由域 key 派生（__M_<大写 id>）并与 web/vite.config.ts 的 define 交叉核对。
+const REGISTRY = loadPluginRegistry(REPO_ROOT);
+const DOMAINS: DomainRule[] = REGISTRY.plugins.map((plugin) => ({
+    key: plugin.id,
+    gate: `__M_${plugin.id.toUpperCase()}__`,
+    dirs: plugin.sourcePaths.dirs.map((dir) => dir.replace(/^src\//, "")),
+    namePrefixes: plugin.sourcePaths.namePrefixes,
+    paths: plugin.sourcePaths.paths.map((rel) => rel.replace(/^src\//, "")),
+    exclusions: plugin.exclusions.map((exclusion) => exclusion.prefix.replace(/^src\//, "")),
+}));
 
 /** 本票点名的核心文件：逐个断言，缺一个文件都要红。 */
 const OWNED_FILES = [
@@ -365,62 +332,34 @@ test("每条核心 → 域的边，其核心侧文件都在点名清单里（无
     assert.deepEqual(unowned, [], `有边但没有票负责的核心文件：${unowned.join("、")}`);
 });
 
-test("两把尺子的排除项同源：判据脚本与守卫对同一个域的排除项必须一致", () => {
-    // 判据脚本（scripts/verify-deploy-profile-chunks.mjs）与本守卫各维护一份域规则与排除项。
-    // 排除项会把边从计数里拿掉 —— 两边漂移就意味着「判据说没有、守卫说有」或反过来，
-    // 而没有任何检查会发现。守卫覆盖到的域，排除项必须逐字一致。
-    const scriptSource = readFileSync(join(SRC_ROOT, "..", "..", "scripts", "verify-deploy-profile-chunks.mjs"), "utf8");
-    const scriptExclusions = new Map<string, string[]>();
-    for (const match of scriptSource.matchAll(/prefix:\s*"([^"]+)"[\s\S]*?module:\s*"([^"]+)"/g)) {
-        const list = scriptExclusions.get(match[2]) ?? [];
-        list.push(match[1]);
-        scriptExclusions.set(match[2], list);
-    }
-    // 守卫的路径相对 web/src，脚本的相对仓库根 —— 统一到仓库根再比。
-    const repoRelative = (path: string) => (path.startsWith("src/") ? path : `src/${path}`);
-    // 域规则本身（dirs / namePrefixes / paths）也要比：漂移会让两把尺子对「谁是域文件」的判断不同。
-    // 规则可能跨多行（prettier 会把长规则拆开），所以按「`key: {` 起到 `},` 止」收集。
-    const scriptRules = new Map<string, { dirs: string[]; namePrefixes: string[]; paths: string[] }>();
-    const rulesBlock = scriptSource.slice(scriptSource.indexOf("const DOMAIN_RULES = {"));
-    let currentKey = "";
-    let currentBody = "";
-    for (const line of rulesBlock.split("\n")) {
-        if (!currentKey) {
-            const start = line.match(/^\s*(\w+):\s*\{(.*)\r?$/);
-            if (!start) continue;
-            currentKey = start[1];
-            currentBody = start[2];
-            // 单行规则在这一行就闭合；跨行规则靠下面的 `},` 收尾。
-            if (/\},?\s*$/.test(currentBody)) {
-                const list = (field: string) => {
-                    const hit = currentBody.match(new RegExp(`${field}:\\s*\\[([^\\]]*)\\]`));
-                    return hit ? [...hit[1].matchAll(/"([^"]*)"/g)].map((item) => item[1]) : [];
-                };
-                scriptRules.set(currentKey, { dirs: list("dirs"), namePrefixes: list("namePrefixes"), paths: list("paths") });
-                currentKey = "";
-                currentBody = "";
-            }
-            continue;
-        }
-        currentBody += "\n" + line;
-        if (/^\s*\},?\s*\r?$/.test(line)) {
-            const list = (field: string) => {
-                const hit = currentBody.match(new RegExp(`${field}:\\s*\\[([^\\]]*)\\]`));
-                return hit ? [...hit[1].matchAll(/"([^"]*)"/g)].map((item) => item[1]) : [];
-            };
-            scriptRules.set(currentKey, { dirs: list("dirs"), namePrefixes: list("namePrefixes"), paths: list("paths") });
-            currentKey = "";
-            currentBody = "";
-        }
-    }
+test("两把尺子读同一份域规则：判据脚本与守卫都从插件清单读，没有第二份手写规则表", () => {
+    // 判据脚本与本守卫曾各维护一份手写规则表（域规则漂移的根源）。现在两边都读
+    // scripts/plugin-registry.mjs（唯一事实源），本断言守住「不再出现第二份手写表」。
+    const scriptSource = readFileSync(join(REPO_ROOT, "scripts", "verify-deploy-profile-chunks.mjs"), "utf8");
+    assert.match(scriptSource, /loadPluginRegistry/, "判据脚本必须从共享清单读取器读域规则");
+    assert.doesNotMatch(scriptSource, /namePrefixes:\s*\[/, "判据脚本不得再手写域规则表（namePrefixes 只能来自清单）");
+    assert.doesNotMatch(scriptSource, /prefix:\s*"/, "判据脚本不得再手写排除项表（排除项只能来自清单）");
+
+    // 守卫自己的规则也来自清单：逐条与清单核对（清单改了、守卫没跟上 → 红）。
     for (const rule of DOMAINS) {
-        const expected = (scriptExclusions.get(rule.key) ?? []).map(repoRelative).sort();
-        assert.deepEqual(rule.exclusions.map(repoRelative).sort(), expected, `域 ${rule.key} 的排除项与判据脚本不一致：守卫 ${JSON.stringify(rule.exclusions)} vs 脚本 ${JSON.stringify(expected)}`);
-        const scriptRule = scriptRules.get(rule.key);
-        assert.ok(scriptRule, `判据脚本里没有域 ${rule.key} 的规则`);
-        assert.deepEqual(rule.dirs.map(repoRelative), scriptRule.dirs, `域 ${rule.key} 的 dirs 与判据脚本不一致`);
-        assert.deepEqual(rule.namePrefixes, scriptRule.namePrefixes, `域 ${rule.key} 的 namePrefixes 与判据脚本不一致`);
-        assert.deepEqual(rule.paths.map(repoRelative), scriptRule.paths, `域 ${rule.key} 的 paths 与判据脚本不一致`);
+        const plugin = REGISTRY.byId.get(rule.key);
+        assert.ok(plugin, `插件清单里没有域 ${rule.key}`);
+        assert.deepEqual(
+            rule.dirs.map((dir) => `src/${dir}`),
+            plugin.sourcePaths.dirs,
+            `域 ${rule.key} 的 dirs 与插件清单不一致`,
+        );
+        assert.deepEqual(rule.namePrefixes, plugin.sourcePaths.namePrefixes, `域 ${rule.key} 的 namePrefixes 与插件清单不一致`);
+        assert.deepEqual(
+            rule.paths.map((rel) => `src/${rel}`),
+            plugin.sourcePaths.paths,
+            `域 ${rule.key} 的 paths 与插件清单不一致`,
+        );
+        assert.deepEqual(
+            rule.exclusions.map((exclusion) => `src/${exclusion}`),
+            plugin.exclusions.map((exclusion) => exclusion.prefix),
+            `域 ${rule.key} 的排除项与插件清单不一致`,
+        );
         assert.equal(rule.gate, `__M_${rule.key.toUpperCase()}__`, `域 ${rule.key} 的档位常量与约定不符`);
     }
 });

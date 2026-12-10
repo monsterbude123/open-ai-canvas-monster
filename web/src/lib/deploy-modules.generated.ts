@@ -2,12 +2,12 @@
 // 部署档位：full
 export const DEPLOY_PROFILE = "full";
 export const DEPLOY_MODULES = {
+    ark: true,
     drama: true,
     ecommerce: true,
-    teams: true,
-    workbench: true,
-    traffic: true,
-    ark: true,
-    poselib: true,
     inspiration: true,
+    poselib: true,
+    teams: true,
+    traffic: true,
+    workbench: true,
 } as const;

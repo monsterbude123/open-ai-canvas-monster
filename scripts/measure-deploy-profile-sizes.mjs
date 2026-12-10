@@ -36,13 +36,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadPluginRegistry } from "./plugin-registry.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB = path.join(ROOT, "web");
 const BACKEND = path.join(ROOT, "backend");
 const PROFILE_DIR = path.join(ROOT, "deploy", "profiles");
-const VERIFIER = path.join(ROOT, "scripts", "verify-deploy-profile-chunks.mjs");
-const GENERATOR = path.join(BACKEND, "cmd", "deploy-profile", "main.go");
 const OUT_DIR = path.join(ROOT, ".local", "deploy-matrix");
 const TMP_PREFIX = "matrix-";
 
@@ -55,27 +54,24 @@ if (process.env.DEPLOY_E2E !== "1") {
 
 // ── 从仓库既有判据脚本里现场抽取域规则（不复制常量，避免漂移）────────────────
 /** 按括号配平取一个字面量（对象或数组都行）。 */
-function extractLiteral(source, header) {
-  const start = source.indexOf(header);
-  if (start < 0) throw new Error("在 " + VERIFIER + " 里找不到 " + header);
-  const open = source.indexOf("[", start) < source.indexOf("{", start) ? source.indexOf("[", start) : source.indexOf("{", start);
-  const openCh = source[open];
-  const closeCh = openCh === "[" ? "]" : "}";
-  let depth = 0;
-  for (let i = open; i < source.length; i++) {
-    const ch = source[i];
-    if (ch === openCh) depth++;
-    else if (ch === closeCh) {
-      depth--;
-      if (depth === 0) return source.slice(open, i + 1);
-    }
-  }
-  throw new Error("在 " + VERIFIER + " 里 " + header + " 的字面量没有闭合");
+// 域规则与排除项直接读插件清单（唯一事实源）：不再从判据脚本源码里抠字面量。
+const REGISTRY = loadPluginRegistry(ROOT);
+const DOMAIN_RULES = {};
+for (const plugin of REGISTRY.plugins) {
+  DOMAIN_RULES[plugin.id] = {
+    dirs: plugin.sourcePaths.dirs,
+    namePrefixes: plugin.sourcePaths.namePrefixes,
+    paths: plugin.sourcePaths.paths,
+    registry: plugin.domains.map((entry) => `${entry.domain}（${entry.kind}，${entry.package}）`).join(" / ") || `${plugin.name}（${plugin.kind}）`,
+  };
 }
-const verifierSrc = readFileSync(VERIFIER, "utf8");
-const DOMAIN_RULES = new Function(`return ${extractLiteral(verifierSrc, "const DOMAIN_RULES =")}`)();
-const EXCLUSIONS = new Function(`return ${extractLiteral(verifierSrc, "const EXCLUSIONS =")}`)();
-const MODULE_KEYS = Object.keys(DOMAIN_RULES);
+const EXCLUSIONS = [];
+for (const plugin of REGISTRY.plugins) {
+  for (const exclusion of plugin.exclusions) {
+    EXCLUSIONS.push({ prefix: exclusion.prefix, module: plugin.id, reason: exclusion.reason });
+  }
+}
+const MODULE_KEYS = REGISTRY.keys;
 
 /**
  * 档位档案里显式声明的「语义闸」模块：这些 key 没有产物贡献（域已物理搬出编译树），
@@ -93,37 +89,14 @@ function readSemanticOnlyModules() {
   }
 }
 
-/** 后端生成器的 moduleKeys 是产物里的权威模块表；DOMAIN_RULES 必须覆盖它，否则有域没被判定。 */
-function generatorModuleKeys() {
-  const src = readFileSync(GENERATOR, "utf8");
-  const header = "var moduleKeys = []string{";
-  const start = src.indexOf(header);
-  if (start < 0) throw new Error("在 " + GENERATOR + " 里找不到 " + header);
-  // 从 header 末尾的花括号起配平（不能用 extractLiteral：它会先撞上 []string 的 [）。
-  let depth = 0;
-  let end = -1;
-  for (let i = start + header.length - 1; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
-    }
-  }
-  if (end < 0) throw new Error("在 " + GENERATOR + " 里 moduleKeys 的字面量没有闭合");
-  return src
-    .slice(start + header.length, end)
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const match = line.match(/^"([^"]+)"/);
-      if (!match) throw new Error("moduleKeys 里出现非字面量行：" + line);
-      return match[1];
-    });
+/**
+ * 档位档案里的模块 key 必须覆盖插件清单的全部 key：少一个域 → 该域的残留判定根本没跑过 → 假绿。
+ * 清单是唯一事实源，生成器也从它取 key 集合（backend/cmd/deploy-profile）。
+ */
+function profileModuleKeys() {
+  const file = path.join(PROFILE_DIR, "full.json");
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  return Object.keys(parsed.modules || {});
 }
 
 // ── 工具 ──────────────────────────────────────────────────────────────────────
@@ -247,11 +220,11 @@ function main() {
   let baseline = null;
 
   // 判据 ②：域规则漂移 → 少一个域就等于该域没被判定（假绿）。
-  const generatorKeys = generatorModuleKeys();
+  const generatorKeys = profileModuleKeys();
   const missingRules = generatorKeys.filter((key) => !MODULE_KEYS.includes(key));
   if (missingRules.length > 0) {
-    console.error("FAIL: 后端 moduleKeys 里的域没有对应的 DOMAIN_RULES：" + missingRules.join(", "));
-    console.error("      这些域的残留判定没跑过 → 矩阵会假绿。补进 " + VERIFIER + " 的 DOMAIN_RULES 后再跑。");
+    console.error("FAIL: 档位档案里的域没有对应的清单条目：" + missingRules.join(", "));
+    console.error("      这些域的残留判定没跑过 → 矩阵会假绿。补 deploy/plugins/<id>/manifest.json 后再跑。");
     process.exit(1);
   }
 

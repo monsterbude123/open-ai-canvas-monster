@@ -54,6 +54,8 @@ ARG BUILD_COMMIT=unknown
 ARG BUILD_TIME=unknown
 ARG CANVAS_DEPLOY_PROFILE=full
 COPY deploy/profiles /src/deploy/profiles
+# 插件清单是模块 key 的唯一事实源：生成器要读它算依赖闭包，少 COPY 这一行构建期就会失败。
+COPY deploy/plugins /src/deploy/plugins
 # 部署档位常量表必须在 go build 之前生成：后端模块开关是编译期常量，档位在编译时定格。
 # 生成器只用标准库，GOPROXY=off 保证构建期不联网、不漂移。
 RUN --mount=type=cache,target=/root/.cache/go-build mkdir -p /src/web/src/lib \

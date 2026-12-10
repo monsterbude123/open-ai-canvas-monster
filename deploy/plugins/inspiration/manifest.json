@@ -1,0 +1,17 @@
+{
+  "apiVersion": "yingce.plugin/v3",
+  "id": "inspiration",
+  "kind": "feature",
+  "name": "灵感",
+  "description": "灵感域的可摘半：core 半（静态目录 / 每日排序 / 解析）任何档位都装；feed 半（灵感上新：后端同步、公开接口、管理台行）可摘。**feed 半的实现待恢复**——2026-12-05 随叶子域「物理移出编译树」被删除（那等于功能下线，违背《影策插件化原则》P2）。",
+  "dependencies": [],
+  "contributes": {
+    "sourcePaths": {
+      "dirs": [],
+      "namePrefixes": [],
+      "paths": []
+    },
+    "exclusions": [],
+    "domains": []
+  }
+}

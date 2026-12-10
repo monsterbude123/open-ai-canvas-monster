@@ -1,4 +1,13 @@
 #!/usr/bin/env node
+/*
+# reuse-check: none
+出处说明（确实没有现成工具，故声明 none）：已检索仓库 scripts/ 下的其余判据脚本——
+verify-deploy-profile-generated.mjs 只比对生成物、measure-deploy-profile-sizes.mjs 只量体积矩阵、
+verify-judge-script-gates.mjs 只审判据脚本自身的门禁、verify-dockerfile-copy-paths.mjs 只查
+Dockerfile 的 COPY 源路径；本脚本的仪器（Vite 构建清单里的源码路径身份 + 沿 import 图的域源码可达数）
+无同形态的现成件。
+（标记写在块注释里：门禁按行首 `# reuse-check:` 匹配，而 `#` 在 JS 里不是注释语法。）
+*/
 // H2 判据的可执行化：真实跑一次 personal 档位构建，按**源码路径身份**断言被关域入口不进产物，
 // 再还原 full 档位重建，断言 full 的产物与基线一致。
 //
@@ -66,6 +75,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadPluginRegistry } from "./plugin-registry.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -90,50 +100,35 @@ const GO = process.env.DEPLOY_E2E_GO || "go";
 // 生成产物：切档位会改写它们，必须备份并在 finally 里按原始字节还原。
 const GENERATED = ["backend/internal/app/modules_generated.go", "web/src/lib/deploy-modules.generated.ts"];
 
-// 域 → 域专属路径规则。来源见文件头；registry 一列为 `.planning/domain-registry.md` 的对应条目。
-// 规则有三类：`dirs`（目录前缀）、`namePrefixes`（文件名/目录名的域前缀）、`paths`（逐个文件点名的
-// 显式路径清单——用来登记「不在域目录里、也不带域前缀」的域文件）。`paths` 最具体，优先于前两类。
-const DOMAIN_RULES = {
-  drama: { dirs: ["src/pages/projects/"], namePrefixes: ["drama"], registry: "短剧（interface-first，internal/production）" },
-  ecommerce: { dirs: [], namePrefixes: ["ecommerce"], registry: "电商 / 电商目录 / 电商知识 / 电商技能（interface-first）" },
-  teams: { dirs: [], namePrefixes: ["team"], registry: "团队协作（interface-first）" },
-  workbench: { dirs: [], namePrefixes: ["workbench"], registry: "创建台（pluggable，internal/workbench）" },
-  traffic: { dirs: [], namePrefixes: ["traffic", "site-traffic"], registry: "访问统计 + 站点流量（leaf）" },
-  ark: { dirs: [], namePrefixes: ["ark"], registry: "方舟资产（interface-first）" },
-  poselib: { dirs: [], namePrefixes: ["pose-library", "poselib"], registry: "姿势库（leaf，01-10 已移出）" },
-  // 灵感域（B4 归属裁决）：域分两半。可摘半 = 灵感大厅页面 + 它的专属 store / service；
-  // core 半 = src/lib/inspirations/（目录 / 每日排序 / 解析），创作页直接依赖，任何档位都必须装，
-  // 因此**不**登记进域路径——登记了会把创作页打断。
-  inspiration: {
-    dirs: ["src/pages/inspirations/"],
-    paths: ["src/stores/use-inspiration-store.ts", "src/services/inspiration-catalog.ts"],
-    namePrefixes: ["inspiration-feed", "inspirationFeed"],
-    registry: "灵感（leaf，后端叶子域已移出；前端可摘半＝灵感大厅页面 + 专属 store/service，core 半 lib/inspirations/ 常驻）",
-  },
-};
+// 域 → 域专属路径规则、显式排除：**都从插件清单读**（`deploy/plugins/*/manifest.json`）。
+// 清单是唯一事实源：域规则不再在本脚本、矩阵脚本与前端守卫测试里各抄一份。
+// 规则三类（清单里的 contributes.sourcePaths）：`dirs`（目录前缀）、`namePrefixes`
+// （文件名/目录名的域前缀）、`paths`（逐个文件点名的显式路径清单）。`paths` 最具体，优先于前两类。
+// `registry` 一列是展示用的说明文本，由清单的域登记（contributes.domains）拼出。
+const REGISTRY = loadPluginRegistry(repoRoot);
+const DOMAIN_RULES = {};
+for (const plugin of REGISTRY.plugins) {
+  const domains = plugin.domains.map((entry) => `${entry.domain}（${entry.kind}，${entry.package}）`).join(" / ");
+  DOMAIN_RULES[plugin.id] = {
+    dirs: plugin.sourcePaths.dirs,
+    namePrefixes: plugin.sourcePaths.namePrefixes,
+    paths: plugin.sourcePaths.paths,
+    registry: domains || `${plugin.name}（${plugin.kind}）`,
+  };
+}
 const MODULE_KEYS = Object.keys(DOMAIN_RULES);
 
 // 01-19 票面点名的那条真 FAIL；只有它确实已缺席时才写进末行的进展说明，不写死结论。
 const DRAMA_PREVIS = "src/lib/canvas/drama-previs.ts";
 
-// 显式排除：路径 token 撞域名但归属另有其域。不登记就会被误判成被关域残留。
-const EXCLUSIONS = [
-  {
-    prefix: "src/pages/skills/workbench/",
-    module: "workbench",
-    reason: "技能工作台属「技能库」域；registry 判定技能库 = core（不可裁，F8），不属于创建台域",
-  },
-  {
-    prefix: "src/i18n/messages/areas/drama/",
-    module: "drama",
-    reason: "i18n 区域文案目录属核心 i18n 设施——同目录下 create/library/account/canvasPage/canvasA~C 七个区域本就登记为核心，仓库没有「文案随域开关」的机制；域能力本身（短剧页面/API/库）在 personal 档位不装载，随核心常驻的只有文案字典（7 文件 / 约 1.2KB 源码）。域名表从未登记前端 i18n 区域目录，脚本按目录 token 前缀归域属启发式误判（裁决见 .planning/02-CONTEXT.md D-29）",
-  },
-  {
-    prefix: "src/i18n/messages/areas/ecommerce/",
-    module: "ecommerce",
-    reason: "同 drama：i18n 区域文案目录属核心 i18n 设施，随核心常驻的只有文案字典（约 1.2KB 源码）；D-29",
-  },
-];
+// 显式排除（清单的 contributes.exclusions）：路径 token 撞域名但归属另有其域。
+// 不登记就会被误判成被关域残留。
+const EXCLUSIONS = [];
+for (const plugin of REGISTRY.plugins) {
+  for (const exclusion of plugin.exclusions) {
+    EXCLUSIONS.push({ prefix: exclusion.prefix, module: plugin.id, reason: exclusion.reason });
+  }
+}
 
 function skip(reason) {
   console.log(`SKIP ${reason}`);
