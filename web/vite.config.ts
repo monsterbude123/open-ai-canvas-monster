@@ -27,17 +27,12 @@ export default defineConfig({
         "import.meta.env.VITE_BUILD_TIME": JSON.stringify(buildTime),
         // 部署档位模块开关：注入字面量而不是运行时读取，被关域的 import() 才是死分支，
         // 摇树能连同 chunk 一起删掉（生成器见 backend/cmd/deploy-profile）。
-        // 消费现状：
-        //   DRAMA / ECOMMERCE / WORKBENCH / TEAMS / TRAFFIC / ARK 六个已在 import 站点与路由/菜单上 gate
+        // 消费现状（八个 key 都有可接的消费点）：
+        //   DRAMA / ECOMMERCE / WORKBENCH / TEAMS / TRAFFIC / ARK 在 import 站点与路由/菜单上 gate
         //   （router.tsx、workspace-route-modules.ts、admin-shell.tsx）；
-        //   POSELIB / INSPIRATION 没有可接的消费点，保持零引用——这两个常量是生成器 8 key 契约的一部分，
-        //   仍然注入，但前端已无对应入口：
-        //   · poselib：姿势库前端线索（pose-library API、画布姿势弹窗、admin 页面）已在 gap 闭环中整体删除，
-        //     `rg 'pose-library|poseLibrary' web/src` 归零；
-        //   · inspiration：灵感 feed（inspiration-feed API）同样已删除，`rg 'inspiration-feed|inspirationFeed' web/src` 归零。
-        //     仍在构建里的 `pages/inspirations`（灵感大厅）读的是静态目录 `@/services/inspiration-catalog`，
-        //     不属于 inspiration_feed 域，因此不给它挂这个开关（挂上等于伪造消费点）。
-        //   这两个域目前只有生成器契约，没有前端与后端装配面（后端同样零 ModuleEnabled("poselib") / ("inspiration")）。
+        //   POSELIB（姿势库：管理台页 + 画布弹窗）与 INSPIRATION（灵感 feed 半：灵感上新行）同样有消费点，
+        //   门控 import 集中在 lib/deploy-gated-modules.ts —— 面板与页面只负责渲染，不自带档位常量声明
+        //   （见 web/test/deploy-profile-single-source.test.ts）。
         __M_DRAMA__: JSON.stringify(deployModules.drama),
         __M_ECOMMERCE__: JSON.stringify(deployModules.ecommerce),
         __M_TEAMS__: JSON.stringify(deployModules.teams),
