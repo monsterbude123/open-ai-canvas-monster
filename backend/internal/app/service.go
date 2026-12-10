@@ -17,10 +17,12 @@ import (
 	"yingce/backend/internal/billing"
 	"yingce/backend/internal/canvas"
 	"yingce/backend/internal/hooks"
+	"yingce/backend/internal/inspirations"
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/payment"
 	"yingce/backend/internal/platform"
+	"yingce/backend/internal/poselibrary"
 	"yingce/backend/internal/prompts"
 	"yingce/backend/internal/providercatalog"
 	"yingce/backend/internal/repository"
@@ -102,6 +104,10 @@ type Service struct {
 	canvas          *canvas.Service
 	canvasRealtime  *canvas.RealtimeHub
 	workbench       *workbench.Service
+	// 叶子域按部署档位装配：false 时对应字段保持 nil，所有消费点按 nil 短路
+	// （档位关的是「装不装」，不是「有没有」——域实现留在编译树内，见《影策插件化原则》P2）。
+	poseLibrary     *poselibrary.Service
+	inspirationFeed *inspirations.Service
 	piRunnerMu      sync.Mutex
 	piRunnerWg      sync.WaitGroup
 	piRunners       map[string]context.CancelFunc
@@ -242,10 +248,26 @@ func newService(repo *repository.Repository, dataDir string) *Service {
 	service.canvasRealtime = canvasRealtime
 	service.workbench = workbench.New(service.repo, workbenchAdminGate{svc: service}, workbenchAdminGate{svc: service})
 	service.platform = platform.New(service.repo, coordinator, platformHost{svc: service})
+	// 叶子域装配：按部署档位决定。档位关闭 = 该域不装配（路由不注册 / worker 不启动 /
+	// 前端不装载），域实现仍在编译树内 —— 档位关的是「装不装」，不是「有没有」。
+	service.assembleLeafDomains()
 	// 反向钩子装配：短剧 / 方舟 / 电商 / 团队四个非叶子域经 hooks 接口被核心调用，
 	// 核心不再硬引用域实现；适配器见 domain_hook_adapters.go。
 	service.hooks = service.defaultHooks()
 	return service
+}
+
+// assembleLeafDomains 按部署档位装配两个叶子域（姿势库 / 灵感 feed）。
+//
+// 档位关闭时对应字段保持 nil，两个 bridge 的委托方法按 nil 短路 ——
+// 域实现留在编译树内，关档只是「不装配」（《影策插件化原则》P2）。
+func (s *Service) assembleLeafDomains() {
+	if ModuleEnabled("poselib") {
+		s.poseLibrary = poselibrary.New(s.repo, s.dataDir, poseLibraryAdminGate{svc: s})
+	}
+	if ModuleEnabled("inspiration") {
+		s.inspirationFeed = inspirations.New(s.repo, inspirationFeedAdminGate{svc: s}, s.inspirationFeedLock, s.runWorkerLoop)
+	}
 }
 
 // authProviderFor 返回认证切面实现：未注入时惰性回退到默认实现（委托 authDomain()）。
@@ -348,6 +370,10 @@ func (s *Service) StartWorker() {
 	}
 	if ModuleEnabled("drama") {
 		s.startDramaScheduler()
+	}
+	// 灵感 feed 的定时同步 worker 随档位启动：关档时域没装配，worker 也不能空转。
+	if ModuleEnabled("inspiration") {
+		s.startInspirationFeedWorker()
 	}
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()

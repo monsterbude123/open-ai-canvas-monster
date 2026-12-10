@@ -80,6 +80,14 @@ type RuntimeDescriptor struct {
 // 用户要能在控制台里看到它们并知道它们还没接；接入状态由 Integration 字段表达。
 var runtimeDescriptors = []RuntimeDescriptor{
 	{
+		Key:         "pi",
+		DisplayName: "Pi",
+		Type:        RuntimeTypeBuiltin,
+		Integration: RuntimeIntegrationReady,
+		Entry:       "agent-runtime.mjs",
+		Description: "上游既有执行进程（agent-runtime.mjs）：随服务部署，**默认执行体**——请求未点名执行体时跑的就是它。",
+	},
+	{
 		Key:         "dramagon",
 		DisplayName: "Dramagon",
 		Type:        RuntimeTypeBuiltin,

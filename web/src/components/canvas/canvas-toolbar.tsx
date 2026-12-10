@@ -58,6 +58,7 @@ export function CanvasToolbar({
     onOpenWorkspace,
     onOpenMyAssets,
     onOpenProjectCharacters,
+    onOpenPoseLibrary,
     compact = false,
 }: {
     selectedCount: number;
@@ -95,6 +96,7 @@ export function CanvasToolbar({
     onOpenWorkspace?: () => void;
     onOpenMyAssets: () => void;
     onOpenProjectCharacters: () => void;
+    onOpenPoseLibrary?: () => void;
     /** 紧凑尺寸：短剧精修画布把视野留给节点。 */
     compact?: boolean;
 }) {
@@ -178,6 +180,7 @@ export function CanvasToolbar({
         onOpenWorkspace,
         onOpenMyAssets,
         onOpenProjectCharacters,
+        onOpenPoseLibrary,
         onBackgroundModeChange,
         onShowImageInfoChange,
         onToggleAddPanel: (event) => togglePanel("add", event, 420),

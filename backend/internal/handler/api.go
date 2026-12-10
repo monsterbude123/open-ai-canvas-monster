@@ -52,6 +52,8 @@ func RegisterCanvasAPI(api *gin.RouterGroup, svc *service.Service) {
 	RegisterSkillRoutes(api, svc)
 	RegisterAdminSkillRoutes(api, svc)
 	RegisterToolRoutes(api, svc)
+	registerPoselibDomain(api, svc)
+	registerInspirationFeedDomain(api, svc)
 	RegisterDiscoverCanvasRoutes(api, svc)
 	RegisterUserDataRoutes(api, svc)
 	RegisterCanvasRealtimeRoutes(api, svc)
@@ -88,6 +90,24 @@ func registerEcommerceDomain(api *gin.RouterGroup, svc *service.Service) {
 	}
 	RegisterEcommerceRoutes(api, svc)
 	RegisterEcommerceAgentRoutes(api, svc)
+}
+
+// registerPoselibDomain 注册姿势库域路由（档位关闭时整组不注册）。
+// 姿势库是既有功能，档位只决定「装不装」——域实现留在编译树内，不因档位下线。
+func registerPoselibDomain(api *gin.RouterGroup, svc *service.Service) {
+	if !app.ModuleEnabled("poselib") {
+		return
+	}
+	RegisterPoseLibraryRoutes(api, svc)
+}
+
+// registerInspirationFeedDomain 注册灵感上新域路由（档位关闭时整组不注册）。
+// 灵感域分两半：core 半（静态目录 / 每日排序）任何档位都装，feed 半可摘。
+func registerInspirationFeedDomain(api *gin.RouterGroup, svc *service.Service) {
+	if !app.ModuleEnabled("inspiration") {
+		return
+	}
+	RegisterInspirationFeedRoutes(api, svc)
 }
 
 // registerTeamsDomain 注册团队协作域路由（档位关闭时整组不注册）。

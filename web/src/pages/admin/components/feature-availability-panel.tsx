@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { App, Button, Skeleton } from "antd";
 import { Switch } from "@/pages/admin/ui/controls";
 import { AdminDrawer } from "@/pages/admin/ui/overlays";
@@ -12,6 +12,15 @@ import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/s
 import { useUserStore, type FeatureAvailability, type HomeHallMode } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
 import "./feature-availability-panel.css";
+
+// 部署档位模块开关，由 vite.config.ts 的 define 注入（生成器见 backend/cmd/deploy-profile）。
+// 必须是构建期常量：灵感 feed 半被摘掉时这一行整个不存在。
+declare const __M_INSPIRATION__: boolean;
+
+// 灵感上新行属灵感域的 feed 半（可摘）：域关闭时这一行连同它的 chunk 一起不存在。
+const InspirationFeedRow = __M_INSPIRATION__
+    ? lazy(() => import("./inspiration-feed-row").then((module) => ({ default: module.InspirationFeedRow })))
+    : null;
 
 type FeatureKey =
     | "shortDramaEnabled"
@@ -583,7 +592,12 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
                                             ))}
                                         </div>
                                     ))}
-                                    {group.id === "assist" ? <HomeHallModeRow draft={draftFeatures} saving={saving} onChange={setHomeHallMode} /> : null}
+                                    {group.id === "assist" ? (
+                                        <>
+                                            <HomeHallModeRow draft={draftFeatures} saving={saving} onChange={setHomeHallMode} />
+                                            {InspirationFeedRow ? <InspirationFeedRow /> : null}
+                                        </>
+                                    ) : null}
                                 </div>
                             </section>
                         );

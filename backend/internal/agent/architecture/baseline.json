@@ -373,6 +373,18 @@
       "package": "internal/agent/dramagon/policy",
       "kind": "core",
       "evidence": "D-02 Dramagon runtime 内部四层的第四层(上下文装配/验收/恢复);本 phase 只立接口边界,既有装配与恢复逻辑仍在 internal/app 的 cloud_agent_pi_* 文件,迁移留后续票;backend/internal/agent/dramagon/policy/policy.go:31 ContextAssembler"
+    },
+    {
+      "domain": "姿势库",
+      "package": "internal/poselibrary",
+      "kind": "leaf",
+      "evidence": "既有功能域（2026-12-05 误随叶子域搬出，2026-12-10 恢复为「在树内 + 档位闸控制装配」）；零外部域依赖，可整域不装配；backend/internal/poselibrary/service.go:63 New；backend/internal/app/pose_library_bridge.go:60 poseLibraryDomain"
+    },
+    {
+      "domain": "灵感 feed",
+      "package": "internal/inspirations",
+      "kind": "leaf",
+      "evidence": "既有功能域（2026-12-05 误随叶子域搬出，2026-12-10 恢复为「在树内 + 档位闸控制装配」）；core 半（src/lib/inspirations/）任何档位都装，feed 半可整域不装配；backend/internal/inspirations/service.go:74 New；backend/internal/app/inspiration_feed_bridge.go:38 inspirationFeedDomain"
     }
   ]
 }

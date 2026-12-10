@@ -24,6 +24,7 @@ declare const __M_WORKBENCH__: boolean;
 declare const __M_TEAMS__: boolean;
 declare const __M_TRAFFIC__: boolean;
 declare const __M_ARK__: boolean;
+declare const __M_POSELIB__: boolean;
 
 const AdminPage = preloadableLazy(() => import("@/pages/admin"));
 // 关域时整段是死代码（define 注入字面量），其中的 import() 不会登记成 chunk。
@@ -65,6 +66,7 @@ const arkAdminRouteList = __M_ARK__ ? arkAdminRoutes() : [];
 const ResponseInterceptionSettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/response-interception-settings-page"));
 const ThirdPartySettingsPage = lazyAdminPage(() => import("@/pages/admin/settings/libtv-settings-page"));
 const workbenchAdminRouteList = __M_WORKBENCH__ ? workbenchAdminRoutes() : [];
+const poseLibraryAdminRouteList = __M_POSELIB__ ? poseLibraryAdminRoutes() : [];
 const SystemUpdatePage = lazyAdminPage(() => import("@/pages/admin/settings/system-update-page"));
 const SystemPerformancePage = lazyAdminPage(() => import("@/pages/admin/settings/system-performance-page"));
 const StoryboardPromptsPage = lazyAdminPage(() => import("@/pages/admin/storyboard-prompts/storyboard-prompts-page"));
@@ -200,6 +202,13 @@ function workbenchWorkspaceRoutes(): RouteObject[] {
 function workbenchAdminRoutes(): RouteObject[] {
     const WorkbenchToolsPage = lazyAdminPage(() => import("@/pages/admin/workbench-tools/workbench-tools-page"));
     return [{ path: "workbench-tools", element: <WorkbenchToolsPage /> }];
+}
+
+// 姿势库是既有功能，档位改造不删它：关档时整条路由连同 import() 一起消失，
+// 开档时与上游逐字一致。
+function poseLibraryAdminRoutes(): RouteObject[] {
+    const PoseLibraryAdminPage = lazyAdminPage(() => import("@/pages/admin/pose-library/pose-library-page"));
+    return [{ path: "pose-library", element: <PoseLibraryAdminPage /> }];
 }
 
 function dramaWorkspaceRoutes(): RouteObject[] {
@@ -381,6 +390,7 @@ const routes: RouteObject[] = [
                     { path: "official-asset-recommendations", element: <AdminOfficialAssetRecommendationsPage /> },
                     { path: "mcp", element: <AdminMCPPage /> },
                     ...workbenchAdminRouteList,
+                    ...poseLibraryAdminRouteList,
                     { path: "skills", element: <AdminSkillsPage /> },
                     { path: "skills/:skillId/edit", element: <AdminSkillWorkbenchPage /> },
                     { path: "skill-curation", element: <SkillCurationPage /> },

@@ -80,6 +80,12 @@ RUN apk add --no-cache --virtual .dsh-build-deps build-base cmake python3 \
     && npm install -g --omit=dev "@deepseek-ai/dsh@${DSH_VERSION}" \
     && apk del .dsh-build-deps
 
+# pi 执行进程（上游默认执行体，默认仍是它）：依赖装在独立 stage，最终镜像只带 node_modules 与运行文件。
+FROM node:22.19-alpine AS pi-runtime-deps
+WORKDIR /app/backend/agent-runtime/pi
+COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
 FROM node:22.19-alpine
 
 # ffmpeg/ffprobe：短剧抽取剧情段视频最后一帧、时间线合成成片与视频播放转码。
@@ -99,6 +105,10 @@ COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sq
 # MCP 执行桥：DSH 执行形态的工具通道靠它落到影策的工具闸上（与后端可执行文件同目录）。
 COPY --from=backend-build /out/mcp-stdio /usr/local/bin/mcp-stdio
 COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
+# pi 执行进程（上游默认执行体，默认仍是它）：node_modules 与运行文件都在镜像里。
+COPY --from=pi-runtime-deps /app/backend/agent-runtime/pi/node_modules /app/backend/agent-runtime/pi/node_modules
+COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json /app/backend/agent-runtime/pi/
+COPY backend/agent-runtime/pi/agent-runtime.mjs /app/backend/agent-runtime/pi/agent-runtime.mjs
 # Dramagon runtime（内嵌 Agent 运行时）：只带 Node 执行所需文件，
 # 全部依赖是 node: 内置模块，不需要 npm install。
 # 两个入口都在：runtime.mjs 是内置执行体（桥优先），runtime-dsh.mjs 是 DSH 执行体

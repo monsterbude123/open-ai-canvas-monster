@@ -11,12 +11,13 @@ import (
 	"yingce/backend/internal/hooks"
 )
 
-// 本文件覆盖票 01-10 T3 的叶子域物理搬出：姿势库 / 灵感流两个叶子域已从编译树移出，
-// 搬移记录落在 internal/_detached/README.md；站点流量清理仍经 hooks.SiteTrafficCleaner 挂在
-// task_worker 清理循环（不搬）。
+// 本文件覆盖叶子域「可切换但不删除」的契约：姿势库 / 灵感 feed 两个叶子域是既有功能，
+// **留在编译树内**，由部署档位闸决定是否装配（关档 = 路由不注册 / worker 不启动 /
+// 前端不装载），不是把功能从产品里下线（见《影策插件化原则》P2）。
+// 站点流量清理仍经 hooks.SiteTrafficCleaner 挂在 task_worker 清理循环（不摘）。
 //
-// 反例说明：若实现把两个包放回 internal/（或往 _detached 里塞 .go 文件），
-// TestLeafDomainTogglePackagesDetached 会失败。
+// 反例说明：若实现把两个包搬出编译树，TestLeafDomainTogglePackagesInTree 会失败；
+// 若闸门没接上（档位关闭时域仍被装配），TestLeafDomainToggleGates 会失败。
 
 // leafDomainCall 在叶子域关闭态下执行一次委托调用：panic 视为失败并带上方法名，
 // 便于定位是哪条短路被删掉。返回值断言由各调用点自己写（不允许只断言"不抛异常"）。
@@ -30,28 +31,32 @@ func leafDomainCall(t *testing.T, name string, fn func()) {
 	fn()
 }
 
-// TestLeafDomainTogglePackagesDetached 断言两个叶子域包已不在编译树，且 _detached
-// 记录了搬移来源与回滚方式；_detached 内不得出现任何 .go 文件（对 go toolchain 不可见）。
-func TestLeafDomainTogglePackagesDetached(t *testing.T) {
-	detachedDir := filepath.Join("..", "_detached")
-	body, err := os.ReadFile(filepath.Join(detachedDir, "README.md"))
-	if err != nil {
-		t.Fatalf("必须存在搬移记录 %s：%v", filepath.Join(detachedDir, "README.md"), err)
-	}
-	for _, required := range []string{"backend/internal/poselibrary", "backend/internal/inspirations", "git revert"} {
-		if !strings.Contains(string(body), required) {
-			t.Errorf("搬移记录必须写明 %q", required)
-		}
-	}
-
+// TestLeafDomainTogglePackagesInTree 断言两个叶子域包仍在编译树内（既有功能不因档位改造下线），
+// 且每个包里确有 .go 文件；_detached 目录若存在也不得出现任何 .go 文件
+// （对 go toolchain 不可见——那里只留搬移记录，不再有被搬走的域）。
+func TestLeafDomainTogglePackagesInTree(t *testing.T) {
 	for _, pkg := range []string{"poselibrary", "inspirations"} {
 		dir := filepath.Join("..", pkg)
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Errorf("叶子域包 %s 必须已从编译树移出（stat err=%v）", dir, err)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("叶子域包 %s 必须留在编译树内（档位改造不删既有功能）：%v", dir, err)
+		}
+		hasGo := false
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".go") {
+				hasGo = true
+			}
+		}
+		if !hasGo {
+			t.Errorf("叶子域包 %s 必须含 .go 文件（域实现留在树内）", dir)
 		}
 	}
 
+	detachedDir := filepath.Join("..", "_detached")
 	entries, err := os.ReadDir(detachedDir)
+	if os.IsNotExist(err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("读取 %s 失败：%v", detachedDir, err)
 	}
@@ -59,6 +64,38 @@ func TestLeafDomainTogglePackagesDetached(t *testing.T) {
 		if strings.HasSuffix(entry.Name(), ".go") {
 			t.Errorf("_detached 不得包含 .go 文件（对 go toolchain 必须不可见），got %s", entry.Name())
 		}
+	}
+}
+
+// TestLeafDomainToggleGates 断言档位闸真的控制装配：域开启时实例已装配，
+// 域关闭时实例为 nil 且委托方法按 nil 短路返回零值（不 panic、不落库）。
+func TestLeafDomainToggleGates(t *testing.T) {
+	svc := &Service{}
+	if ModuleEnabled("poselib") {
+		svc.assembleLeafDomains()
+		if svc.poseLibrary == nil {
+			t.Error("档位 poselib 开启时姿势库域必须已装配")
+		}
+		if svc.inspirationFeed == nil {
+			t.Error("档位 inspiration 开启时灵感 feed 域必须已装配")
+		}
+	} else {
+		svc.assembleLeafDomains()
+		if svc.poseLibrary != nil {
+			t.Error("档位 poselib 关闭时姿势库域不得装配（关档 = 不装配）")
+		}
+		if svc.inspirationFeed != nil {
+			t.Error("档位 inspiration 关闭时灵感 feed 域不得装配（关档 = 不装配）")
+		}
+		leafDomainCall(t, "PoseLibraryCatalog", func() {
+			page, err := svc.PoseLibraryCatalog(nil, PoseLibraryCatalogQuery{})
+			if err != nil {
+				t.Fatalf("关闭态的姿势库读取必须返回零值而不是错误：%v", err)
+			}
+			if page != nil {
+				t.Errorf("关闭态的姿势库读取必须返回 nil 页，got %v", page)
+			}
+		})
 	}
 }
 

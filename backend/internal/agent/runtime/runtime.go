@@ -121,13 +121,16 @@ type runtimeKind struct {
 
 // runtimeRegistry 是 D-16 的注册表：请求里的 runtime 标识在这里解析，
 // 不按名字写 if 分支。新增 runtime 只需登记一条，key 同时是 Node 侧
-// adapter 注册表的 key。旧 pi 执行进程（agent-runtime.mjs）已退役，
-// 内嵌 runtime 现在有两个：dramagon（桥环）与 dsh（DSH 执行体）。
+// adapter 注册表的 key。执行体是**可切换的核心插件**，登记三个：
 //
-// 第二个 key 是 DSH 执行体：它指向**另一个入口文件**（runtime-dsh.mjs，adapter
-// 优先分发），不是同一个入口换名字——判据脚本明文拒绝「同一 runtime 换 adapter」
-// 冒充切换。key 必须写字面量：判据脚本用正则从本块取 key，标识符形式取不到。
+//   - pi：上游既有执行进程（agent-runtime.mjs），**保持默认**——上游默认动作不变；
+//   - dramagon：影策自研桥环；
+//   - dsh：DSH 执行体，指向**另一个入口文件**（runtime-dsh.mjs，adapter 优先分发），
+//     不是同一个入口换名字——判据脚本明文拒绝「同一 runtime 换 adapter」冒充切换。
+//
+// key 必须写字面量：判据脚本用正则从本块取 key，标识符形式取不到。
 var runtimeRegistry = map[string]runtimeKind{
+	"pi":       {entry: "agent-runtime.mjs", resolve: RuntimeDir},
 	"dramagon": {entry: "runtime.mjs", resolve: DramagonDir},
 	"dsh":      {entry: "runtime-dsh.mjs", resolve: DramagonDshDir, adapter: "dsh"},
 }
@@ -136,7 +139,9 @@ var runtimeRegistry = map[string]runtimeKind{
 const DSHRuntimeKey = "dsh"
 
 // defaultRuntime 是请求未指定 runtime 时使用的实现。
-const defaultRuntime = "dramagon"
+// **必须是 pi**：上游既有执行进程，请求未点名执行体时上游跑的就是 pi；
+// 新增执行体（dramagon / dsh）由管理台按配置选用，不改默认。
+const defaultRuntime = "pi"
 
 // resolveRuntime 按注册表解析 runtime 标识；未知标识是明确错误，不静默回退。
 func resolveRuntime(name string) (runtimeKind, error) {
@@ -385,6 +390,16 @@ func probeRuntimeDir(envName, containerDir, sourceRelative, entry string) (strin
 		}
 	}
 	return "", false
+}
+
+// RuntimeDir 定位上游既有的 pi 执行进程目录（agent-runtime.mjs）。
+// 探测顺序与上游一致：环境变量 → 容器路径 → 源码相对路径，以入口文件存在为准。
+// 上游默认执行体就是 pi，所以这条路径不能被新执行体顶替。
+func RuntimeDir() (string, error) {
+	if dir, ok := probeRuntimeDir("CANVAS_PI_RUNTIME_DIR", "/app/backend/agent-runtime/pi", "../../../agent-runtime/pi", "agent-runtime.mjs"); ok {
+		return dir, nil
+	}
+	return "", errors.New("agent runtime files are missing; set CANVAS_PI_RUNTIME_DIR")
 }
 
 // DramagonDir 定位 Dramagon runtime 目录。

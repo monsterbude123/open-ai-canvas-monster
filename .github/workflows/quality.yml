@@ -82,6 +82,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: backend/agent-runtime/pi/package-lock.json
+      # pi 执行进程（上游默认执行体）有自己的 npm 依赖：装完并跑它的 node --test。
+      - name: Install Pi Agent runtime dependencies
+        working-directory: backend/agent-runtime/pi
+        run: npm ci --omit=dev --ignore-scripts
+      - name: Test Pi Agent runtime
+        if: matrix.shard == 'rest'
+        working-directory: backend/agent-runtime/pi
+        run: node --test *.test.mjs
       - name: Checkout Redis source for integration tests
         uses: actions/checkout@v4
         with:
