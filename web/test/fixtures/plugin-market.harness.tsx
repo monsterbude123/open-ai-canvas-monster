@@ -186,3 +186,74 @@ test("插件总开关一次改掉该插件的全部能力开关，并回写共�
     expect(useUserStore.getState().features.ecommerceEnabled).toBe(false);
     expect(useUserStore.getState().features.ecommerceVideoEnabled).toBe(false);
 });
+
+// G-03-1：未装载插件的抽屉里不该有可点、且会真发 PATCH 的开关。
+// 抽屉的写入口只有 onToggleCapability 一条（页面上它落到 PATCH /admin/settings/features），
+// 这里用同一个 API 函数接管，断言「点它没有 PATCH 发出」。
+test("未装载插件的抽屉：能力开关禁用，点它不发出任何 PATCH", async () => {
+    const { http } = await import("@/services/api/request");
+    const { updateAdminFeatureAvailability } = await import("@/services/api/auth");
+
+    const patches: Array<Record<string, boolean>> = [];
+    spyOn(http, "patch").mockImplementation((_url: string, body: Record<string, boolean>) => {
+        patches.push(body);
+        return Promise.resolve({ features: features() }) as never;
+    });
+
+    // workbench 在本档位未装载（personal 档位的形态）。
+    mount(
+        <PluginMarketDrawer
+            node={nodeById("workbench")}
+            nodes={DEPLOY_PLUGIN_TREE.nodes}
+            modules={{ ...DEPLOY_MODULES, workbench: false }}
+            features={features()}
+            open
+            onClose={() => {}}
+            onToggleCapability={(node, capability, enabled) => {
+                if (!capability.feature) return;
+                void updateAdminFeatureAvailability({ [capability.feature]: enabled } as never);
+            }}
+        />,
+    );
+
+    const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="switch"]'));
+    expect(switches.length).toBeGreaterThan(0);
+    expect(switches.every((element) => element.disabled)).toBe(true);
+    for (const element of switches) {
+        await act(async () => element.click());
+    }
+    expect(patches.length).toBe(0);
+    expect(document.querySelector(".ant-drawer")?.textContent ?? "").toContain("本档位未装载该插件");
+});
+
+test("已装载插件的抽屉：能力开关照常可切，并真的发出 PATCH", async () => {
+    const { http } = await import("@/services/api/request");
+    const { updateAdminFeatureAvailability } = await import("@/services/api/auth");
+
+    const patches: Array<Record<string, boolean>> = [];
+    spyOn(http, "patch").mockImplementation((_url: string, body: Record<string, boolean>) => {
+        patches.push(body);
+        return Promise.resolve({ features: features() }) as never;
+    });
+
+    mount(
+        <PluginMarketDrawer
+            node={nodeById("workbench")}
+            nodes={DEPLOY_PLUGIN_TREE.nodes}
+            modules={{ ...DEPLOY_MODULES }}
+            features={features()}
+            open
+            onClose={() => {}}
+            onToggleCapability={(node, capability, enabled) => {
+                if (!capability.feature) return;
+                void updateAdminFeatureAvailability({ [capability.feature]: enabled } as never);
+            }}
+        />,
+    );
+
+    const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="switch"]'));
+    expect(switches.length).toBeGreaterThan(0);
+    expect(switches.every((element) => !element.disabled)).toBe(true);
+    await act(async () => switches[0].click());
+    expect(patches.length).toBe(1);
+});

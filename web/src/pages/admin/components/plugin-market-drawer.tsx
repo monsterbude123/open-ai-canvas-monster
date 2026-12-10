@@ -51,16 +51,22 @@ export function PluginMarketDrawer({
                 <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">{explainPlugin(node, state, dependencies)}</p>
 
                 {state === "notLoaded" ? (
-                    <p className="flex items-start gap-1.5 text-xs text-[var(--admin-status-warning)]">
+                    <p className="flex items-start gap-1.5 text-xs" style={{ color: "var(--admin-status-warning)" }}>
                         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
                         <span>本档位未装载该插件，运行期开关对它不适用。</span>
+                    </p>
+                ) : null}
+                {state === "partial" ? (
+                    <p className="flex items-start gap-1.5 text-xs" style={{ color: "var(--admin-status-warning)" }}>
+                        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>依赖未满足：{dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后，本插件的能力才真正可用。</span>
                     </p>
                 ) : null}
 
                 <section className="flex flex-col gap-1.5" aria-label="该插件提供的能力">
                     <h3 className="text-xs font-semibold text-[var(--admin-text)]">提供的能力</h3>
                     {node.capabilities.length ? (
-                        node.capabilities.map((capability) => <CapabilityRow key={capability.id} node={node} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} />)
+                        node.capabilities.map((capability) => <CapabilityRow key={capability.id} node={node} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} disabled={state === "notLoaded"} />)
                     ) : (
                         <p className="text-xs text-[var(--admin-text-muted)]">清单里没有声明能力。</p>
                     )}
@@ -79,7 +85,7 @@ export function PluginMarketDrawer({
                                         <AdminStatusBadge label={dependencyBadge.label} tone={dependencyBadge.tone} />
                                     </div>
                                     {dependency.capabilities.map((capability) => (
-                                        <CapabilityRow key={capability.id} node={dependency} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} />
+                                        <CapabilityRow key={capability.id} node={dependency} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} disabled={dependencyState === "notLoaded"} />
                                     ))}
                                 </div>
                             );
@@ -99,12 +105,15 @@ function CapabilityRow({
     features,
     onToggle,
     savingId,
+    disabled = false,
 }: {
     node: PluginTreeNode;
     capability: PluginTreeCapability;
     features: FeatureAvailability;
     onToggle?: (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => void;
     savingId?: string;
+    /** 本档位没装载这个插件：开关不可用（与功能开放面板对未装载行不摆开关同一约定）。 */
+    disabled?: boolean;
 }) {
     const flag = capability.feature;
     // 装配型能力没有运行期开关：只说明它是什么，不摆一个点了没用的开关。
@@ -128,7 +137,8 @@ function CapabilityRow({
                 <span className="truncate text-xs text-[var(--admin-text-muted)]">{flag}</span>
             </span>
             <AdminStatusBadge label={opened ? "已开放" : "已关闭"} tone={opened ? "success" : "neutral"} />
-            <Switch checked={opened} loading={savingId === node.id} disabled={Boolean(savingId)} onChange={(checked) => onToggle?.(node, capability, checked)} aria-label={`${title} 开关`} />
+            {/* 未装载的插件：开关禁用，且回调也不触发——点了不产生任何写请求。 */}
+            <Switch checked={opened} loading={savingId === node.id} disabled={disabled || Boolean(savingId)} onChange={(checked) => { if (disabled) return; onToggle?.(node, capability, checked); }} aria-label={`${title} 开关`} />
         </div>
     );
 }
@@ -140,6 +150,7 @@ function featureTitle(flag: string): string {
     return FEATURE_TITLES.get(flag) ?? flag;
 }
 
+/** 插件状态说明（树节点的徽标与这里的说明用同一套说法）。 */
 function explainPlugin(node: PluginTreeNode, state: PluginNodeState, dependencies: readonly PluginTreeNode[]): string {
     if (state === "notLoaded") return "本档位没有装载这个插件：它随部署档位决定是否参与构建，档位不变时这里开不了也关不了。";
     if (state === "assembly") return "装配型插件：没有运行期开关，只随部署档位装载。要关掉它得改部署档位并重新部署。";
