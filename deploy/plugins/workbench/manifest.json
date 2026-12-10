@@ -6,6 +6,10 @@
   "description": "创建台：图片生成 / 视频生成等工作面。D-10 部署期 profile 决定「有什么」，创建台是可装配工作面。",
   "dependencies": [],
   "contributes": {
+    "capabilities": [
+      { "id": "image-generation", "feature": "imageWorkbenchEnabled" },
+      { "id": "video-generation", "feature": "videoWorkbenchEnabled" }
+    ],
     "sourcePaths": {
       "dirs": [],
       "namePrefixes": ["workbench"],

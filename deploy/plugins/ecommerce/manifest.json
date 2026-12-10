@@ -5,7 +5,14 @@
   "name": "电商 Agent",
   "description": "电商 Agent：商品视频等能力，目录 / 知识 / 技能为子域。",
   "dependencies": [],
+  "requires": {
+    "capabilities": ["image-generation", "video-generation"]
+  },
   "contributes": {
+    "capabilities": [
+      { "id": "ecommerce-agent", "feature": "ecommerceEnabled" },
+      { "id": "ecommerce-video", "feature": "ecommerceVideoEnabled" }
+    ],
     "sourcePaths": {
       "dirs": [],
       "namePrefixes": ["ecommerce"],

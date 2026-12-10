@@ -12,13 +12,19 @@
  * 插件清单读取器：`deploy/plugins/<id>/manifest.json` 是插件（域）事实的唯一来源。
  *
  * 清单里声明：我是谁（id / kind / name / description）、我依赖谁（dependencies）、
+ * 我提供什么能力（contributes.capabilities）、我需要什么能力（requires.capabilities）、
  * 我包含哪些源码（contributes.sourcePaths）、哪些路径不算我的（contributes.exclusions）、
  * 我拥有哪些域（contributes.domains）。
+ *
+ * 能力条目有两种形态（说的是**能力条目**，与清单的 kind 无关）：
+ *   - 开关型：带 feature，绑回既有运行期开关 key（可热切）；
+ *   - 装配型：不带 feature，只随档位装载。
  *
  * 读方：
  *   - backend/cmd/deploy-profile（Go，构建期生成模块表）
  *   - scripts/verify-deploy-profile-chunks.mjs（判据：被关域入口残留 = 0）
  *   - scripts/measure-deploy-profile-sizes.mjs（矩阵：逐域体积与残留）
+ *   - scripts/verify-plugin-capabilities.mjs（判据：清单能力声明与面板开关对账）
  *   - web/test/deploy-profile-core-deps.test.ts（守卫：core → 域的边只能是门控动态 import）
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -63,6 +69,8 @@ export function loadPluginRegistry(repoRoot) {
             dependencies: (manifest.dependencies || []).map((dep) =>
                 typeof dep === "string" ? { id: dep, optional: false } : { id: dep.id, optional: Boolean(dep.optional) },
             ),
+            capabilities: readCapabilities(rel, contributes.capabilities),
+            requiresCapabilities: readRequires(rel, manifest.requires),
             sourcePaths: {
                 dirs: sourcePaths.dirs || [],
                 namePrefixes: sourcePaths.namePrefixes || [],
@@ -77,6 +85,42 @@ export function loadPluginRegistry(repoRoot) {
     if (plugins.length === 0) throw new Error(`${PLUGIN_DIR} 下没有任何插件清单`);
     plugins.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { plugins, byId, keys: plugins.map((plugin) => plugin.id) };
+}
+
+/**
+ * 读清单里的能力声明（contributes.capabilities）。
+ * 每条能力：id（稳定标识）+ 可选的 feature（绑回既有运行期开关 key）。
+ * feature 为空串 = 装配型能力（没有运行期开关，只随档位装载）。
+ * @param {string} rel 清单相对路径（报错时指明是哪份清单）
+ * @param {unknown} raw 清单里的 contributes.capabilities 原始值
+ * @returns {Array<{ id: string, feature: string }>}
+ */
+function readCapabilities(rel, raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const seen = new Set();
+    return list.map((cap, index) => {
+        const id = typeof cap?.id === "string" ? cap.id.trim() : "";
+        if (!id) throw new Error(`${rel} 的第 ${index + 1} 条能力缺少 id`);
+        if (seen.has(id)) throw new Error(`${rel} 的能力 id ${id} 重复`);
+        seen.add(id);
+        const feature = typeof cap?.feature === "string" ? cap.feature.trim() : "";
+        return { id, feature };
+    });
+}
+
+/**
+ * 读清单里的能力需求（requires.capabilities）：只有能力 id，没有提供方。
+ * 没有插件提供方的能力（核心能力）不进这里——构建期只建模插件依赖。
+ * @param {string} rel 清单相对路径（报错时指明是哪份清单）
+ * @param {unknown} raw 清单里的 requires 原始值
+ * @returns {string[]}
+ */
+function readRequires(rel, raw) {
+    const list = Array.isArray(raw?.capabilities) ? raw.capabilities : [];
+    return list.map((id, index) => {
+        if (typeof id !== "string" || !id.trim()) throw new Error(`${rel} 的 requires.capabilities 第 ${index + 1} 条不是能力 id`);
+        return id.trim();
+    });
 }
 
 /**
