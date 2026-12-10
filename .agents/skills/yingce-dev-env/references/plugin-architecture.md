@@ -126,3 +126,8 @@
 
 **规则落点**：跨领域通用铁律进全局 `~/.zcode/AGENTS.md`（需求出现「插件化/一切皆插件/依赖树/mvn pom」时先确认三件事落点；
 模块化改造不得下线既有功能；对外 PR 默认行为必须无感）；影策领域细则在本文件；机器可判的落成门禁（见第五节）。
+
+**事故现场（证据链）**：phase 01/02 的 93 个规划工件已归档到 `docs/plans/archive/phase01-02/`
+（含 `01-RETRO.md` 复盘、`01/02-VERIFICATION.md` 的 REQ verdict 表与「runtime 切换 blocked」附注、
+`domain-registry.md` 域归属实测）。归档目录带封条：**已作废，方向以本文件为准，不要照着执行**。
+宿主机路径与用户名已脱敏（`<user-home>` / `<workspace>` / `<user>`）。
