@@ -143,8 +143,8 @@ MSYS_NO_PATHCONV=1 docker run -v "$(pwd -W):/workspaces/open-ai-canvas" ...
 否则工作区脏、后续门禁按错档位跑。
 
 **档位是代码闸，不是包体闸（2026-12-09 实测）**：8 域全关只省 1.1% → 文档与对外说明**不得**承诺「关某域可减小包体」；
-档位表里零产物贡献的 key 是假开关（实测 `poselib` 关掉 0 入口 0 字节），域退役要同批清表；验收从两端
-（full ↔ personal）升级为逐模块矩阵，判据 = 该域专属入口残留数 = 0。数值与跑法见 `references/deploy-profile-gates.md`。
+档位表里零产物贡献的 key 是假开关，必须显式声明为语义闸；验收从两端（full ↔ personal）升级为逐模块矩阵，
+判据 = 该域专属入口残留数 = 0。数值与跑法见 `references/deploy-profile-gates.md`；插件化落点与漂移复盘见 `references/plugin-architecture.md`。
 
 ## 判据脚本自身的坑（2026-12-06 实测）
 
