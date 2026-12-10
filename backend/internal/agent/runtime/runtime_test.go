@@ -297,3 +297,19 @@ process.stdout.write(JSON.stringify({ event: "settled" }) + "\n");
 		}
 	}
 }
+
+// 默认执行体是上游既有行为的锚点：请求未点名执行体时上游跑的就是 pi。
+// 把它改成 dramagon 这条断言立刻红——默认执行体不许在没有产品决定时被悄悄换掉。
+func TestAgentRuntimeDefault(t *testing.T) {
+	if got := DefaultRuntime(); got != "pi" {
+		t.Fatalf("默认执行体是 %q，必须是 pi（上游既有行为：请求未点名执行体时跑的就是 pi）", got)
+	}
+	// 对外读口与解析路径必须同源：空标识解析到的就是默认执行体。
+	kind, err := resolveRuntime("")
+	if err != nil {
+		t.Fatalf("resolveRuntime(\"\"): %v", err)
+	}
+	if kind.entry != runtimeRegistry[DefaultRuntime()].entry {
+		t.Fatalf("空标识解析到 %q，与默认执行体 %q 不是同一个实现", kind.entry, DefaultRuntime())
+	}
+}

@@ -60,8 +60,8 @@ type DSHRuntimeFacts struct {
 type ProcessRequest struct {
 	BridgeURL   string `json:"bridgeURL"`
 	BridgeToken string `json:"bridgeToken"`
-	// Runtime 选择 runtime 实现（runtimeRegistry 的 key）。留空走默认 dramagon；
-	// 名字同时是 Node 侧 adapter 注册表的 key。
+	// Runtime 选择 runtime 实现（runtimeRegistry 的 key）。留空走默认执行体
+	// （DefaultRuntime，当前是 pi——上游既有行为）；名字同时是 Node 侧 adapter 注册表的 key。
 	Runtime string `json:"runtime,omitempty"`
 	// Adapter 选择 Node 侧 adapter 注册表里的实现（任务级配置 RunConfig.Agent）。
 	// 留空时由 runtime 自己的默认 adapter 处理；Node 侧已按此字段解析，无需配合改动。
@@ -142,6 +142,15 @@ const DSHRuntimeKey = "dsh"
 // **必须是 pi**：上游既有执行进程，请求未点名执行体时上游跑的就是 pi；
 // 新增执行体（dramagon / dsh）由管理台按配置选用，不改默认。
 const defaultRuntime = "pi"
+
+// DefaultRuntime 返回请求未指定执行体时使用的默认 key。
+//
+// 对外读口：构建期的插件树生成物从它推导默认执行体（前端只读生成物）。
+// 没有这个读口的话，别的包只能自己写死 "pi"——那正是上次事故的复发入口
+// （默认值改了却没有任何断言会红）。
+func DefaultRuntime() string {
+	return defaultRuntime
+}
 
 // resolveRuntime 按注册表解析 runtime 标识；未知标识是明确错误，不静默回退。
 func resolveRuntime(name string) (runtimeKind, error) {
