@@ -6,6 +6,7 @@
   "description": "访问统计 + 站点流量：零外部依赖的叶子域，档位关闭时整域不装配（域代码留在树内）。",
   "dependencies": [],
   "contributes": {
+    "capabilities": [{ "id": "traffic-stats" }],
     "sourcePaths": {
       "dirs": [],
       "namePrefixes": ["traffic", "site-traffic"],

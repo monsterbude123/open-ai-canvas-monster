@@ -6,6 +6,7 @@
   "description": "灵感域的可摘半：core 半（静态目录 / 每日排序 / 解析）任何档位都装；feed 半（灵感上新：后端同步、公开接口、管理台行）随档位摘除。域实现留在编译树内。",
   "dependencies": [],
   "contributes": {
+    "capabilities": [{ "id": "inspiration-feed" }],
     "sourcePaths": {
       "dirs": ["src/pages/inspirations/"],
       "namePrefixes": ["inspiration-feed", "inspirationFeed"],
