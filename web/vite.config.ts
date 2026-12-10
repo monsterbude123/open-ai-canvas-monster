@@ -33,6 +33,8 @@ export default defineConfig({
         //   POSELIB（姿势库：管理台页 + 画布弹窗）与 INSPIRATION（灵感 feed 半：灵感上新行）同样有消费点，
         //   门控 import 集中在 lib/deploy-gated-modules.ts —— 面板与页面只负责渲染，不自带档位常量声明
         //   （见 web/test/deploy-profile-single-source.test.ts）。
+        //   执行体（Agent 运行时）是**核心插件**（kind: core-plugin）：随部署常驻、不占档位模块位，
+        //   没有专属前端产物，所以这里没有它的 define —— 少一个不是漏配，别为了凑数给它造一个。
         __M_DRAMA__: JSON.stringify(deployModules.drama),
         __M_ECOMMERCE__: JSON.stringify(deployModules.ecommerce),
         __M_TEAMS__: JSON.stringify(deployModules.teams),

@@ -42,15 +42,20 @@ type DomainRule = {
 // 域规则从插件清单读（deploy/plugins/*/manifest.json 是唯一事实源）：
 // 清单里的 contributes.sourcePaths 给出目录/前缀/显式路径，contributes.exclusions 给出排除项，
 // gate 常量由域 key 派生（__M_<大写 id>）并与 web/vite.config.ts 的 define 交叉核对。
+// 只收业务插件（kind: feature）：核心插件（kind: core-plugin）随部署常驻，
+// 没有「关档即不装配」这层语义，也就没有档位常量与被关域残留判定——
+// 与 scripts/plugin-registry.mjs 的 loadDomainRules 同一口径（两把尺子读同一份规则）。
 const REGISTRY = loadPluginRegistry(REPO_ROOT);
-const DOMAINS: DomainRule[] = REGISTRY.plugins.map((plugin) => ({
-    key: plugin.id,
-    gate: `__M_${plugin.id.toUpperCase()}__`,
-    dirs: plugin.sourcePaths.dirs.map((dir) => dir.replace(/^src\//, "")),
-    namePrefixes: plugin.sourcePaths.namePrefixes,
-    paths: plugin.sourcePaths.paths.map((rel) => rel.replace(/^src\//, "")),
-    exclusions: plugin.exclusions.map((exclusion) => exclusion.prefix.replace(/^src\//, "")),
-}));
+const DOMAINS: DomainRule[] = REGISTRY.plugins
+    .filter((plugin) => plugin.kind === "feature")
+    .map((plugin) => ({
+        key: plugin.id,
+        gate: `__M_${plugin.id.toUpperCase()}__`,
+        dirs: plugin.sourcePaths.dirs.map((dir) => dir.replace(/^src\//, "")),
+        namePrefixes: plugin.sourcePaths.namePrefixes,
+        paths: plugin.sourcePaths.paths.map((rel) => rel.replace(/^src\//, "")),
+        exclusions: plugin.exclusions.map((exclusion) => exclusion.prefix.replace(/^src\//, "")),
+    }));
 
 /** 本票点名的核心文件：逐个断言，缺一个文件都要红。 */
 const OWNED_FILES = [
@@ -345,6 +350,12 @@ test("两把尺子读同一份域规则：判据脚本与守卫都从插件清�
     assert.match(scriptSource, /loadPluginRegistry/, "判据脚本必须从共享清单读取器读域规则");
     assert.doesNotMatch(scriptSource, /namePrefixes:\s*\[/, "判据脚本不得再手写域规则表（namePrefixes 只能来自清单）");
     assert.doesNotMatch(scriptSource, /prefix:\s*"/, "判据脚本不得再手写排除项表（排除项只能来自清单）");
+
+    // 核心插件不进域规则：它随部署常驻，没有「关档即不装配」的语义，
+    // 也就没有档位常量（web/vite.config.ts 里没有它的 define）与被关域残留判定。
+    for (const plugin of REGISTRY.plugins.filter((item) => item.kind === "core-plugin")) {
+        assert.ok(!DOMAINS.some((rule) => rule.key === plugin.id), `核心插件 ${plugin.id} 不该出现在域规则里`);
+    }
 
     // 守卫自己的规则也来自清单：逐条与清单核对（清单改了、守卫没跟上 → 红）。
     for (const rule of DOMAINS) {
