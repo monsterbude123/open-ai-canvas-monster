@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 
 // 插件市场（部署插件的依赖树 + 批量开关）的渲染夹具。
@@ -54,6 +54,7 @@ afterEach(async () => {
     host?.remove();
     host = undefined;
     document.querySelectorAll(".ant-drawer").forEach((node) => node.remove());
+    mock.restore();
 });
 
 afterAll(() => {
@@ -149,4 +150,39 @@ test("折叠后依赖信息仍留在行内：窄屏退化成列表也不丢依�
 
     expect(openButtons()).toBe(before - 1);
     expect(tree.textContent ?? "").toContain("依赖 创建台");
+});
+
+test("插件总开关一次改掉该插件的全部能力开关，并回写共享状态", async () => {
+    const { http } = await import("@/services/api/request");
+    const { useUserStore } = await import("@/stores/use-user-store");
+    const { MemoryRouter } = await import("react-router");
+    const { default: PluginMarketPage } = await import("@/pages/admin/plugin-market-page");
+
+    const current = features({ ecommerceEnabled: true, ecommerceVideoEnabled: true, imageWorkbenchEnabled: true, videoWorkbenchEnabled: true });
+    const patches: Array<Record<string, boolean>> = [];
+    spyOn(http, "get").mockImplementation(() => Promise.resolve({ features: current }) as never);
+    spyOn(http, "patch").mockImplementation((_url: string, body: Record<string, boolean>) => {
+        patches.push(body);
+        return Promise.resolve({ features: { ...current, ...body } }) as never;
+    });
+    useUserStore.setState({ features: current });
+
+    mount(
+        <MemoryRouter>
+            <PluginMarketPage />
+        </MemoryRouter>,
+    );
+    await act(async () => {});
+
+    const toggle = host!.querySelector<HTMLButtonElement>('button[aria-label="电商 Agent 的全部能力总开关"]');
+    expect(toggle).not.toBeNull();
+    await act(async () => toggle!.click());
+    await act(async () => {});
+
+    // 批量开关必须覆盖该插件提供的**全部** flag（含商品视频这种嵌套子行）。
+    expect(patches.length).toBe(1);
+    expect(patches[0]).toEqual({ ecommerceEnabled: false, ecommerceVideoEnabled: false });
+    // 回写共享状态：前台入口与能力同一会话里一起消失，不必重新部署。
+    expect(useUserStore.getState().features.ecommerceEnabled).toBe(false);
+    expect(useUserStore.getState().features.ecommerceVideoEnabled).toBe(false);
 });

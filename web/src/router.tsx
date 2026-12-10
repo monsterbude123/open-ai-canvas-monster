@@ -45,6 +45,8 @@ const ChannelsPage = lazyAdminPage(() => import("@/pages/admin/channels/channels
 const RequestProtocolsPage = lazyAdminPage(() => import("@/pages/admin/request-protocols/protocols-page"));
 const LogicalModelsPage = lazyAdminPage(() => import("@/pages/admin/logical-models/logical-models-page"));
 const AdminPluginsPage = lazyAdminPage(() => import("@/pages/admin/plugins/plugins-page"));
+// 插件市场不进档位闸：它要展示「本档位未装载」的节点，关档时这一页仍然在。
+const PluginMarketPage = lazyAdminPage(() => import("@/pages/admin/plugin-market-page"));
 const AdminOfficialAssetsPage = lazyAdminPage(() => import("@/pages/admin/official-assets-page"));
 const AdminDiscoverCanvasesPage = lazyAdminPage(() => import("@/pages/admin/discover-canvases-page"));
 const AdminOfficialAssetRecommendationsPage = lazyAdminPage(() => import("@/pages/admin/official-asset-recommendations-page"));
@@ -385,6 +387,7 @@ const routes: RouteObject[] = [
                     { path: "models", element: <LogicalModelsPage /> },
                     ...ecommerceAdminRouteList,
                     { path: "plugins", element: <AdminPluginsPage /> },
+                    { path: "plugin-market", element: <PluginMarketPage /> },
                     { path: "official-assets", element: <AdminOfficialAssetsPage /> },
                     { path: "discover-canvases", element: <AdminDiscoverCanvasesPage /> },
                     { path: "official-asset-recommendations", element: <AdminOfficialAssetRecommendationsPage /> },
