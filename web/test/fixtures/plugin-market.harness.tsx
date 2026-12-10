@@ -1,0 +1,152 @@
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+
+// 插件市场（部署插件的依赖树 + 批量开关）的渲染夹具。
+// 单独一个进程跑：AntD / happy-dom 的全局对象会互相污染（同 ecommerce-admin-ui.harness.tsx 的做法）。
+const dom = new Window({ url: "https://admin.example.com/admin/plugin-market" });
+const globals = new Map<string, PropertyDescriptor | undefined>();
+for (const [key, value] of Object.entries({
+    window: dom,
+    document: dom.document,
+    location: dom.location,
+    navigator: dom.navigator,
+    HTMLElement: dom.HTMLElement,
+    HTMLAnchorElement: dom.HTMLAnchorElement,
+    HTMLButtonElement: dom.HTMLButtonElement,
+    HTMLInputElement: dom.HTMLInputElement,
+    HTMLSelectElement: dom.HTMLSelectElement,
+    Element: dom.Element,
+    Node: dom.Node,
+    SVGElement: dom.SVGElement,
+    ShadowRoot: dom.ShadowRoot,
+    Event: dom.Event,
+    MouseEvent: dom.MouseEvent,
+    KeyboardEvent: dom.KeyboardEvent,
+    DOMParser: dom.DOMParser,
+    ResizeObserver: dom.ResizeObserver,
+    MutationObserver: dom.MutationObserver,
+    getComputedStyle: dom.getComputedStyle.bind(dom),
+    matchMedia: () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }),
+    IS_REACT_ACT_ENVIRONMENT: true,
+    // 构建期注入的版本号（vite define）：管理台外壳会 import 到它（同 plugin-center-null-permissions.harness.tsx）。
+    __APP_VERSION__: "test",
+})) {
+    globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+}
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { App } = await import("antd");
+const { DEPLOY_MODULES, DEPLOY_PLUGIN_TREE } = await import("@/lib/deploy-modules.generated");
+const { PluginMarketTree } = await import("@/pages/admin/components/plugin-market-tree");
+const { PluginMarketDrawer } = await import("@/pages/admin/components/plugin-market-drawer");
+const { defaultFeatureAvailability } = await import("@/stores/use-user-store");
+
+type FeatureAvailability = typeof defaultFeatureAvailability;
+
+let host: HTMLDivElement | undefined;
+let root: ReturnType<typeof createRoot> | undefined;
+
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = undefined;
+    host?.remove();
+    host = undefined;
+    document.querySelectorAll(".ant-drawer").forEach((node) => node.remove());
+});
+
+afterAll(() => {
+    dom.happyDOM.abort();
+    for (const [key, value] of globals) {
+        if (value) Object.defineProperty(globalThis, key, value);
+        else Reflect.deleteProperty(globalThis, key);
+    }
+});
+
+/** 全开的运行期开关：先从「全开」出发，再按用例关掉某几个。 */
+function features(overrides: Partial<FeatureAvailability> = {}): FeatureAvailability {
+    return { ...defaultFeatureAvailability, ...overrides };
+}
+
+function mount(element: React.ReactElement): HTMLDivElement {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => {
+        root!.render(<App>{element}</App>);
+    });
+    return host;
+}
+
+const nodeById = (id: string) => DEPLOY_PLUGIN_TREE.nodes.find((node) => node.id === id)!;
+
+test("树按插件分组渲染：四种节点状态与依赖连线都在", () => {
+    // workbench 不在本档位 → 它是「本档位未装载」，依赖它的电商 Agent 因而是「缺少依赖」。
+    const tree = mount(<PluginMarketTree nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES, workbench: false }} features={features()} onSelect={() => {}} />);
+    const text = tree.textContent ?? "";
+
+    expect(text).toContain("电商 Agent");
+    expect(text).toContain("创建台");
+    expect(text).toContain("缺少依赖");
+    expect(text).toContain("本档位未装载");
+    expect(text).toContain("随档位装载");
+    expect(text).toContain("依赖");
+
+    // 未装载与装配型的节点不摆开关：点不动的开关只会让人反复试。
+    const switchLabels = Array.from(tree.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).map((element) => element.getAttribute("aria-label"));
+    expect(switchLabels).toContain("电商 Agent 的全部能力总开关");
+    expect(switchLabels).not.toContain("创建台 的全部能力总开关");
+    expect(switchLabels).not.toContain("方舟资产 的全部能力总开关");
+});
+
+test("依赖满足时插件是已开放，装配型插件不假装有开关", () => {
+    const tree = mount(
+        <PluginMarketTree nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES }} features={features({ ecommerceEnabled: true, ecommerceVideoEnabled: true, imageWorkbenchEnabled: true, videoWorkbenchEnabled: true })} onSelect={() => {}} />,
+    );
+    const text = tree.textContent ?? "";
+    expect(text).toContain("已开放");
+    expect(text).not.toContain("缺少依赖");
+    expect(text).not.toContain("本档位未装载");
+    expect(text).toContain("随档位装载");
+});
+
+test("抽屉给出说明、提供的能力与依赖插件的开关", () => {
+    mount(
+        <PluginMarketDrawer
+            node={nodeById("ecommerce")}
+            nodes={DEPLOY_PLUGIN_TREE.nodes}
+            modules={{ ...DEPLOY_MODULES }}
+            features={features({ ecommerceEnabled: true, ecommerceVideoEnabled: false, imageWorkbenchEnabled: true, videoWorkbenchEnabled: true })}
+            open
+            onClose={() => {}}
+        />,
+    );
+    const drawer = document.querySelector(".ant-drawer");
+    expect(drawer).not.toBeNull();
+    const text = drawer?.textContent ?? "";
+
+    expect(text).toContain("提供的能力");
+    expect(text).toContain("依赖的插件");
+    // 商品视频是嵌套子行，抽屉里必须能看到它与它绑的开关。
+    expect(text).toContain("商品视频");
+    expect(text).toContain("ecommerceVideoEnabled");
+    // 依赖插件（创建台）的能力开关也在抽屉里。
+    expect(text).toContain("创建台");
+    expect(text).toContain("imageWorkbenchEnabled");
+    // 装配型能力没有运行期开关，只说明它是什么。
+    expect(text).not.toContain("ark-assets");
+});
+
+test("折叠后依赖信息仍留在行内：窄屏退化成列表也不丢依赖", async () => {
+    const tree = mount(<PluginMarketTree nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES }} features={features()} onSelect={() => {}} />);
+    const openButtons = () => tree.querySelectorAll<HTMLButtonElement>('button[aria-label$="：查看说明与依赖"]').length;
+    const before = openButtons();
+
+    const toggle = Array.from(tree.querySelectorAll<HTMLButtonElement>("button")).find((element) => element.getAttribute("aria-label") === "电商 Agent 的依赖");
+    expect(toggle).toBeDefined();
+    await act(async () => toggle!.click());
+
+    expect(openButtons()).toBe(before - 1);
+    expect(tree.textContent ?? "").toContain("依赖 创建台");
+});

@@ -1,0 +1,148 @@
+import { AlertTriangle } from "lucide-react";
+
+import { Switch } from "@/pages/admin/ui/controls";
+import { AdminDrawer } from "@/pages/admin/ui/overlays";
+import type { FeatureAvailability } from "@/stores/use-user-store";
+import { AdminStatusBadge } from "./admin-ui";
+import { featureGroups } from "./feature-availability-panel";
+import { pluginNodeState, pluginRuntimeFlags, pluginStateBadge, isRuntimeFlag, type PluginNodeState, type PluginTreeCapability, type PluginTreeNode } from "./plugin-market-tree";
+
+/**
+ * 插件详情抽屉：说明、这个插件提供什么能力、它依赖哪些插件（依赖插件的能力开关也在这里）。
+ *
+ * 抽屉里的能力清单来自树常量（插件清单是唯一事实源）；开关的中文名借用功能开放面板的行标题，
+ * 不在这里另抄一份文案（面板是运行期开关文案的事实源）。
+ */
+export function PluginMarketDrawer({
+    node,
+    nodes,
+    modules,
+    features,
+    open,
+    onClose,
+    onToggleCapability,
+    savingId,
+}: {
+    node: PluginTreeNode | null;
+    nodes: readonly PluginTreeNode[];
+    modules: Readonly<Record<string, boolean>>;
+    features: FeatureAvailability;
+    open: boolean;
+    onClose: () => void;
+    /** 单个能力的开关：改的就是既有功能开放 flag，不另立状态。 */
+    onToggleCapability?: (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => void;
+    savingId?: string;
+}) {
+    if (!node) return null;
+    const byId = new Map(nodes.map((item) => [item.id, item]));
+    const state = pluginNodeState(node, byId, modules, features);
+    const badge = pluginStateBadge(node, state, features);
+    const dependencies = node.dependencies.map((id) => byId.get(id)).filter((item): item is PluginTreeNode => Boolean(item));
+
+    return (
+        <AdminDrawer open={open} onClose={onClose} title={node.name} extra="改动即时保存">
+            <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <AdminStatusBadge label={badge.label} tone={badge.tone} />
+                    <span className="text-xs text-[var(--admin-text-muted)]">{node.kind === "core-plugin" ? "核心插件" : "业务插件"}</span>
+                    <span className="text-xs text-[var(--admin-text-muted)]">{node.id}</span>
+                </div>
+
+                <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">{explainPlugin(node, state, dependencies)}</p>
+
+                {state === "notLoaded" ? (
+                    <p className="flex items-start gap-1.5 text-xs text-[var(--admin-status-warning)]">
+                        <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>本档位未装载该插件，运行期开关对它不适用。</span>
+                    </p>
+                ) : null}
+
+                <section className="flex flex-col gap-1.5" aria-label="该插件提供的能力">
+                    <h3 className="text-xs font-semibold text-[var(--admin-text)]">提供的能力</h3>
+                    {node.capabilities.length ? (
+                        node.capabilities.map((capability) => <CapabilityRow key={capability.id} node={node} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} />)
+                    ) : (
+                        <p className="text-xs text-[var(--admin-text-muted)]">清单里没有声明能力。</p>
+                    )}
+                </section>
+
+                <section className="flex flex-col gap-1.5" aria-label="该插件依赖的插件">
+                    <h3 className="text-xs font-semibold text-[var(--admin-text)]">依赖的插件</h3>
+                    {dependencies.length ? (
+                        dependencies.map((dependency) => {
+                            const dependencyState = pluginNodeState(dependency, byId, modules, features);
+                            const dependencyBadge = pluginStateBadge(dependency, dependencyState, features);
+                            return (
+                                <div key={dependency.id} className="flex flex-col gap-1 rounded-md border p-2" style={{ borderColor: "var(--admin-border)" }}>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <strong className="text-sm">{dependency.name}</strong>
+                                        <AdminStatusBadge label={dependencyBadge.label} tone={dependencyBadge.tone} />
+                                    </div>
+                                    {dependency.capabilities.map((capability) => (
+                                        <CapabilityRow key={capability.id} node={dependency} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} />
+                                    ))}
+                                </div>
+                            );
+                        })
+                    ) : (
+                        <p className="text-xs text-[var(--admin-text-muted)]">没有依赖其它插件。</p>
+                    )}
+                </section>
+            </div>
+        </AdminDrawer>
+    );
+}
+
+function CapabilityRow({
+    node,
+    capability,
+    features,
+    onToggle,
+    savingId,
+}: {
+    node: PluginTreeNode;
+    capability: PluginTreeCapability;
+    features: FeatureAvailability;
+    onToggle?: (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => void;
+    savingId?: string;
+}) {
+    const flag = capability.feature;
+    // 装配型能力没有运行期开关：只说明它是什么，不摆一个点了没用的开关。
+    if (!isRuntimeFlag(flag)) {
+        return (
+            <div className="flex items-center gap-2">
+                <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-sm">{capability.id}</span>
+                    <span className="truncate text-xs text-[var(--admin-text-muted)]">装配型能力（没有运行期开关）</span>
+                </span>
+            </div>
+        );
+    }
+    const opened = features[flag];
+    const title = featureTitle(flag);
+
+    return (
+        <div className="flex items-center gap-2">
+            <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-sm">{title}</span>
+                <span className="truncate text-xs text-[var(--admin-text-muted)]">{flag}</span>
+            </span>
+            <AdminStatusBadge label={opened ? "已开放" : "已关闭"} tone={opened ? "success" : "neutral"} />
+            <Switch checked={opened} loading={savingId === node.id} disabled={Boolean(savingId)} onChange={(checked) => onToggle?.(node, capability, checked)} aria-label={`${title} 开关`} />
+        </div>
+    );
+}
+
+/** 运行期开关的中文名：功能开放面板的行标题（面板是开关文案的事实源）。 */
+const FEATURE_TITLES = new Map<string, string>(featureGroups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.children || [])])).map((row) => [row.key as string, row.title]));
+
+function featureTitle(flag: string): string {
+    return FEATURE_TITLES.get(flag) ?? flag;
+}
+
+function explainPlugin(node: PluginTreeNode, state: PluginNodeState, dependencies: readonly PluginTreeNode[]): string {
+    if (state === "notLoaded") return "本档位没有装载这个插件：它随部署档位决定是否参与构建，档位不变时这里开不了也关不了。";
+    if (state === "assembly") return "装配型插件：没有运行期开关，只随部署档位装载。要关掉它得改部署档位并重新部署。";
+    if (state === "partial") return `依赖未满足：${dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后这里才真正可用。`;
+    return "运行期开关：树上的总开关一次改掉本插件提供的全部能力，这里可以逐项调整。关掉后前台入口与能力一起消失，不必重新部署。";
+}
