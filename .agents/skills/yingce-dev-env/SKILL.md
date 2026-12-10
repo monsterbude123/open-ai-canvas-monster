@@ -2,8 +2,9 @@
 name: yingce-dev-env
 description: >-
   影策本机与容器运行的踩坑清单:Git Bash 路径转换、docs 白名单、既存启动阻塞、
-  cgo 缺失的绕行方式。触发词:devcontainer、起服务、docker run 路径、docs types:check、
-  电商技能 panic、迁移 111、注册不了。
+  cgo 缺失的绕行方式；含插件化原则(唯一意图基准)与档位验收配方。触发词:devcontainer、
+  起服务、docker run 路径、docs types:check、电商技能 panic、迁移 111、注册不了、
+  部署档位、插件市场、依赖树、模块化改造。
 ---
 
 # 影策运行环境踩坑清单
