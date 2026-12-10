@@ -81,7 +81,9 @@ export function pluginNodeState(node: PluginTreeNode, byId: Map<string, PluginTr
 /** 节点的唯一状态标记（面板里「已开放 / 缺少依赖 / 本档位未装载 / 已关闭」那套词）。 */
 export function pluginStateBadge(node: PluginTreeNode, state: PluginNodeState, features: FeatureAvailability): { label: string; tone: AdminStatusTone } {
     if (state === "notLoaded") return { label: "本档位未装载", tone: "neutral" };
-    if (state === "assembly") return { label: "随档位装载", tone: "neutral" };
+    // 核心插件随部署常驻、不占档位模块位：不能说成「随档位装载」——
+    // 那会引导管理员去改档位档案，而那条路会直接构建失败（登记核心插件 = 未知模块 key）。
+    if (state === "assembly") return { label: node.kind === "core-plugin" ? "随部署常驻" : "随档位装载", tone: "neutral" };
     if (state === "partial") return { label: "缺少依赖", tone: "warning" };
     const flags = pluginRuntimeFlags(node);
     const opened = flags.filter((flag) => features[flag]).length;

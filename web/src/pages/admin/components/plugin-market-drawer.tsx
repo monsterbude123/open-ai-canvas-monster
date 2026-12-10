@@ -138,7 +138,16 @@ function CapabilityRow({
             </span>
             <AdminStatusBadge label={opened ? "已开放" : "已关闭"} tone={opened ? "success" : "neutral"} />
             {/* 未装载的插件：开关禁用，且回调也不触发——点了不产生任何写请求。 */}
-            <Switch checked={opened} loading={savingId === node.id} disabled={disabled || Boolean(savingId)} onChange={(checked) => { if (disabled) return; onToggle?.(node, capability, checked); }} aria-label={`${title} 开关`} />
+            <Switch
+                checked={opened}
+                loading={savingId === node.id}
+                disabled={disabled || Boolean(savingId)}
+                onChange={(checked) => {
+                    if (disabled) return;
+                    onToggle?.(node, capability, checked);
+                }}
+                aria-label={`${title} 开关`}
+            />
         </div>
     );
 }
@@ -151,8 +160,10 @@ function featureTitle(flag: string): string {
 }
 
 /** 插件状态说明（树节点的徽标与这里的说明用同一套说法）。 */
-function explainPlugin(node: PluginTreeNode, state: PluginNodeState, dependencies: readonly PluginTreeNode[]): string {
+export function explainPlugin(node: PluginTreeNode, state: PluginNodeState, dependencies: readonly PluginTreeNode[]): string {
     if (state === "notLoaded") return "本档位没有装载这个插件：它随部署档位决定是否参与构建，档位不变时这里开不了也关不了。";
+    // 核心插件随部署常驻：不占档位模块位，改档位档案关不掉它（登记它会直接构建失败）。
+    if (node.kind === "core-plugin") return "核心插件：随部署常驻，不占档位模块位（档位档案里登记它会直接构建失败，所以改部署档位关不掉它）。它的可切换性在运行期——每个执行体各自的启用配置，在「Agent 运行时」页配置。";
     if (state === "assembly") return "装配型插件：没有运行期开关，只随部署档位装载。要关掉它得改部署档位并重新部署。";
     if (state === "partial") return `依赖未满足：${dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后这里才真正可用。`;
     return "运行期开关：树上的总开关一次改掉本插件提供的全部能力，这里可以逐项调整。关掉后前台入口与能力一起消失，不必重新部署。";

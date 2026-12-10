@@ -257,3 +257,20 @@ test("已装载插件的抽屉：能力开关照常可切，并真的发出 PATC
     await act(async () => switches[0].click());
     expect(patches.length).toBe(1);
 });
+
+test("核心插件节点说的是「随部署常驻」，不是「随档位装载」", () => {
+    const tree = mount(<PluginMarketTree nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES }} features={features()} onSelect={() => {}} />);
+    const coreNode = Array.from(tree.querySelectorAll("li")).find((item) => (item.textContent ?? "").includes("Agent 执行体"));
+    expect(coreNode).toBeDefined();
+    const coreText = coreNode?.textContent ?? "";
+    expect(coreText).toContain("随部署常驻");
+    expect(coreText).not.toContain("随档位装载");
+});
+
+test("核心插件的抽屉说明也用同一句文案", () => {
+    mount(<PluginMarketDrawer node={nodeById("agents-runtime")} nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES }} features={features()} open onClose={() => {}} />);
+    const drawerText = document.querySelector(".ant-drawer")?.textContent ?? "";
+    expect(drawerText).toContain("随部署常驻");
+    expect(drawerText).not.toContain("随档位装载");
+    expect(drawerText).not.toContain("关掉它得改部署档位");
+});
