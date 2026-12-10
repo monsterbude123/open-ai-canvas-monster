@@ -94,6 +94,9 @@ const OWNED_FILES = [
     // 灵感域 feed 半的核心侧文件：功能开放页按档位常量条件展开「灵感上新」行
     // （__M_INSPIRATION__ 门控的 lazy import）。core 半（lib/inspirations/）常驻，不在此列。
     "pages/admin/components/feature-availability-panel.tsx",
+    // 档位门控的界面模块 lib：灵感 feed 半的门控 import 在这里（面板只负责渲染），
+    // 它是「核心引用域」的核心侧文件，必须被点名。
+    "lib/deploy-gated-modules.ts",
     // 02-04：方舟组的核心侧文件。域的客户端与设置页分栏改走核心网关 @/lib/workspace-ark，
     // 认证角标的纯派生规则归属重划到核心 @/lib/asset-certification（域内实现仍留域内）。
     "lib/workspace-ark.ts",
