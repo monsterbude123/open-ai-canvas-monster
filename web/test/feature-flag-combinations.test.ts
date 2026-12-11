@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { allFeatureRows, featureGroups, rowState, unmetRequirements, type FeatureRow, type RowState } from "../src/pages/admin/components/feature-availability-panel.tsx";
+import { allFeatureRows, featureGroups, featureRowModule, rowState, unmetRequirements, type FeatureRow, type RowState } from "../src/pages/admin/components/feature-availability-panel.tsx";
 import type { FeatureAvailability } from "../src/stores/use-user-store.ts";
 
 // ── 组合枚举 ─────────────────────────────────────────────────────────────────
@@ -101,15 +101,16 @@ test("开关组合穷举：状态分类互斥且穷尽（没有「同时是开�
 });
 
 test("档位 × 功能开关交叉：档位域没装载的行一律 notLoaded（运行期开关救不回来）", () => {
-    const domains = [...new Set(allFeatureRows.map((row) => row.module).filter(Boolean))] as string[];
-    assert.ok(domains.length > 0, "有功能行声明了档位域");
+    // 归属由清单派生（featureRowModule），不再从行上读手写字段。
+    const domains = [...new Set(allFeatureRows.map((row) => featureRowModule(row)).filter(Boolean))] as string[];
+    assert.ok(domains.length > 0, "有功能行归属到某个档位域");
     for (const domain of domains) {
         // 该域未装载：无论功能开关怎么组合，域内行都是 notLoaded。
         const moduleEnabled = (key: string) => key !== domain;
         for (const combo of allCombinations()) {
             const availability = asAvailability(combo);
             for (const row of allFeatureRows) {
-                if (row.module !== domain) continue;
+                if (featureRowModule(row) !== domain) continue;
                 const state = rowState(availability, row, moduleEnabled as never);
                 assert.equal(state, "notLoaded", `${row.title} 在 ${domain} 未装载的档位里显示为 ${state}`);
             }

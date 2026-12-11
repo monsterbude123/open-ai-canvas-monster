@@ -8,6 +8,7 @@ import { Link } from "react-router";
 
 import { cn } from "@/lib/utils";
 import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
+import { DEPLOY_CAPABILITY_OWNERS } from "@/lib/deploy-modules.generated";
 import { InspirationFeedRow } from "@/lib/deploy-gated-modules";
 import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/services/api/auth";
 import { useUserStore, type FeatureAvailability, type HomeHallMode } from "@/stores/use-user-store";
@@ -39,13 +40,26 @@ export type FeatureRow = {
     location: string;
     description: string;
     icon: ReactNode;
-    /** 该行对应的部署档位域：本档位没装载这一域时，这一行不可用（不是运行期开关语义）。 */
-    module?: DeployModuleKey;
     requires?: FeatureRequirement[];
     /** 只在上级开启时才有意义的子开关，渲染在上级下方。 */
     children?: FeatureRow[];
     link?: { to: string; label: string };
 };
+
+/**
+ * 这一行属于哪个部署档位域（= 哪个插件拥有这个能力）。
+ *
+ * 归属**不在这里手写**：清单的 `contributes.capabilities[].feature` 是唯一声明处，
+ * 生成器把它导出成 DEPLOY_CAPABILITY_OWNERS（见 deploy-modules.generated.ts），
+ * 这里直接读那份映射。手写第二份就是两份事实源，改一处忘另一处就会漂
+ * （意图基准 D-03：插件清单是唯一事实源）。
+ *
+ * 读不到归属的能力 = 核心能力（不属于任何插件），例如积分计费、插件中心。
+ */
+export function featureRowModule(row: FeatureRow): DeployModuleKey | undefined {
+    const owner = DEPLOY_CAPABILITY_OWNERS[row.key as keyof typeof DEPLOY_CAPABILITY_OWNERS];
+    return owner as DeployModuleKey | undefined;
+}
 
 type FeatureGroup = {
     id: string;
@@ -87,7 +101,6 @@ export const featureGroups: FeatureGroup[] = [
                 location: "工作台 · 空间切换",
                 description: "开放公司、小组、成员邀请与素材共享。关闭后保留成员、积分和作品，重新开启即可继续使用。",
                 icon: <Boxes className="size-3.5" aria-hidden="true" />,
-                module: "teams",
                 requires: [{ key: "creditsEnabled", effect: "空间积分和收费生成不可用" }],
             },
             {
@@ -96,7 +109,6 @@ export const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 短剧制作",
                 description: "关闭后隐藏入口，已有项目保留。",
                 icon: <Clapperboard className="size-3.5" aria-hidden="true" />,
-                module: "drama",
             },
             {
                 key: "imageWorkbenchEnabled",
@@ -104,7 +116,6 @@ export const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 图片生成",
                 description: "电商 Agent 生成商品图也需要开启。关闭后历史作品保留。",
                 icon: <ImageIcon className="size-3.5" aria-hidden="true" />,
-                module: "workbench",
             },
             {
                 key: "videoWorkbenchEnabled",
@@ -112,7 +123,6 @@ export const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 视频生成",
                 description: "商品视频也需要开启。关闭后历史作品保留。",
                 icon: <Video className="size-3.5" aria-hidden="true" />,
-                module: "workbench",
             },
             {
                 key: "ecommerceEnabled",
@@ -120,7 +130,6 @@ export const featureGroups: FeatureGroup[] = [
                 location: "侧栏 · 电商 Agent",
                 description: "关闭后隐藏入口且不能新建商品创作，已有项目和作品保留。",
                 icon: <ShoppingBag className="size-3.5" aria-hidden="true" />,
-                module: "ecommerce",
                 requires: [{ key: "imageWorkbenchEnabled", effect: "用户不能生成商品图" }],
                 link: { to: "/admin/ecommerce/agent", label: "电商 Agent 配置" },
                 children: [
@@ -130,7 +139,6 @@ export const featureGroups: FeatureGroup[] = [
                         location: "电商 Agent 内",
                         description: "从商品图片制作视频。",
                         icon: <Clapperboard className="size-3.5" aria-hidden="true" />,
-                        module: "ecommerce",
                         requires: [{ key: "videoWorkbenchEnabled", effect: "商品视频不能生成" }],
                     },
                 ],
@@ -319,7 +327,8 @@ export function featureRowLink(row: FeatureRow, state: RowState) {
  */
 export function rowState(features: FeatureAvailability, row: FeatureRow, moduleEnabled: (key: DeployModuleKey) => boolean = deployModuleEnabled): RowState {
     // 本档位没装载的域不是运行期开关：管理员改不动，也不该显示成「已开放」。
-    if (row.module && !moduleEnabled(row.module)) return "notLoaded";
+    const owner = featureRowModule(row);
+    if (owner && !moduleEnabled(owner)) return "notLoaded";
     const parent = parentByKey.get(row.key);
     if (parent && !features[parent]) return "blocked";
     if (!features[row.key]) return "off";

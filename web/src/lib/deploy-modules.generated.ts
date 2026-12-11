@@ -92,3 +92,13 @@ export const DEPLOY_PLUGIN_TREE = {
         },
     ],
 } as const;
+
+/** 能力（运行期开关）→ 拥有它的插件 id。由清单的 contributes.capabilities 派生。 */
+export const DEPLOY_CAPABILITY_OWNERS = {
+    ecommerceEnabled: "ecommerce",
+    ecommerceVideoEnabled: "ecommerce",
+    imageWorkbenchEnabled: "workbench",
+    shortDramaEnabled: "drama",
+    teamsEnabled: "teams",
+    videoWorkbenchEnabled: "workbench",
+} as const;

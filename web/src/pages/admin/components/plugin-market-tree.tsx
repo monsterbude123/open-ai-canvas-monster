@@ -93,10 +93,55 @@ export function pluginStateBadge(node: PluginTreeNode, state: PluginNodeState, f
     return { label: "部分开放", tone: "neutral" };
 }
 
-/** 树的根：没有被任何插件依赖的那些节点。 */
-export function pluginTreeRoots(nodes: readonly PluginTreeNode[]): PluginTreeNode[] {
-    const depended = new Set(nodes.flatMap((node) => node.dependencies));
-    return nodes.filter((node) => !depended.has(node.id));
+/**
+ * 依赖树的建法：**前置（基石）在上，被依赖的（应用插件）缩进在下**。
+ *
+ * 依赖边的语义是「A 依赖 B 提供的某些能力」⇒ B 是基石，A 是建立在 B 之上的应用插件。
+ * 方向与「功能开放」页的依赖树同向（那边也是前置在上、被依赖的缩进在下）——
+ * 两页画同一条边时方向必须一致，否则管理员在两页之间来回看会得到相反的结论。
+ *
+ * 一个插件可能依赖多个前置，但树里一个节点只能有一个父：
+ * 优先选「被更多插件依赖」的那个前置当父（共享前置上升为父），
+ * 其余前置由 extraRequired 标出来（行内「也需 X」），与功能开放页同一套做法。
+ */
+export type PluginTreeLink = {
+    node: PluginTreeNode;
+    /** 没被承载在父节点上的其余前置（行内标「也需 X」）。 */
+    extraRequired: string[];
+};
+
+export function buildPluginTree(nodes: readonly PluginTreeNode[]): {
+    roots: PluginTreeLink[];
+    childrenOf: Map<string, PluginTreeLink[]>;
+} {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    // 每个前置被多少插件依赖 ⇒ 谁是「共享前置」。
+    const dependentCount = new Map<string, number>();
+    for (const node of nodes) {
+        for (const dependency of node.dependencies) {
+            dependentCount.set(dependency, (dependentCount.get(dependency) ?? 0) + 1);
+        }
+    }
+    // 挑父：被依赖得最多的那个前置优先；并列时按 dependencies 里的先后。
+    const parentOf = new Map<string, string>();
+    const extraRequiredOf = new Map<string, string[]>();
+    for (const node of nodes) {
+        const prerequisites = node.dependencies.filter((id) => byId.has(id));
+        if (!prerequisites.length) continue;
+        const parent = [...prerequisites].sort((a, b) => (dependentCount.get(b) ?? 0) - (dependentCount.get(a) ?? 0) || node.dependencies.indexOf(a) - node.dependencies.indexOf(b))[0];
+        parentOf.set(node.id, parent);
+        const extra = prerequisites.filter((id) => id !== parent);
+        if (extra.length) extraRequiredOf.set(node.id, extra);
+    }
+    const childrenOf = new Map<string, PluginTreeLink[]>();
+    for (const node of nodes) {
+        const parent = parentOf.get(node.id);
+        if (!parent) continue;
+        const link: PluginTreeLink = { node, extraRequired: (extraRequiredOf.get(node.id) ?? []).map((id) => byId.get(id)?.name ?? id) };
+        childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), link]);
+    }
+    const roots = nodes.filter((node) => !parentOf.has(node.id)).map((node) => ({ node, extraRequired: [] }));
+    return { roots, childrenOf };
 }
 
 const KIND_LABELS: Record<string, string> = { feature: "业务插件", "core-plugin": "核心插件" };
@@ -145,7 +190,7 @@ export function PluginMarketTree({
     executionBodies?: readonly ExecutionBodyRow[];
 }) {
     const byId = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
-    const roots = useMemo(() => pluginTreeRoots(nodes), [nodes]);
+    const { roots, childrenOf } = useMemo(() => buildPluginTree(nodes), [nodes]);
     // 候选执行体挂在核心插件节点下（核心插件随部署常驻，不占档位模块位）。
     const corePluginId = useMemo(() => nodes.find((node) => node.kind === "core-plugin")?.id, [nodes]);
 
@@ -153,17 +198,19 @@ export function PluginMarketTree({
         <ul className="flex flex-col" aria-label="部署插件依赖树">
             {roots.map((root) => (
                 <PluginTreeBranch
-                    key={root.id}
-                    node={root}
+                    key={root.node.id}
+                    node={root.node}
+                    extraRequired={root.extraRequired}
                     depth={0}
                     byId={byId}
+                    childrenOf={childrenOf}
                     modules={modules}
                     features={features}
                     selectedId={selectedId}
                     onSelect={onSelect}
                     onTogglePlugin={onTogglePlugin}
                     savingId={savingId}
-                    executionBodies={root.id === corePluginId ? executionBodies : undefined}
+                    executionBodies={root.node.id === corePluginId ? executionBodies : undefined}
                 />
             ))}
         </ul>
@@ -172,8 +219,10 @@ export function PluginMarketTree({
 
 function PluginTreeBranch({
     node,
+    extraRequired,
     depth,
     byId,
+    childrenOf,
     modules,
     features,
     selectedId,
@@ -183,8 +232,11 @@ function PluginTreeBranch({
     executionBodies,
 }: {
     node: PluginTreeNode;
+    /** 没被承载在父节点上的其余前置（行内标「也需 X」）。 */
+    extraRequired: string[];
     depth: number;
     byId: Map<string, PluginTreeNode>;
+    childrenOf: Map<string, PluginTreeLink[]>;
     modules: Readonly<Record<string, boolean>>;
     features: FeatureAvailability;
     selectedId?: string;
@@ -201,7 +253,8 @@ function PluginTreeBranch({
     // 摆一个点不动的开关只会让人反复试。
     const switchable = state !== "notLoaded" && flags.length > 0;
     const enabled = switchable && flags.every((flag) => features[flag]);
-    const children = node.dependencies.map((id) => byId.get(id)).filter((item): item is PluginTreeNode => Boolean(item));
+    // 子节点 = 依赖我的插件（我在树上是它们的基石）。
+    const children = childrenOf.get(node.id) ?? [];
     const selected = selectedId === node.id;
     const defaultBody = executionBodies?.find((row) => row.isDefault);
     // 这个插件在「功能开放」里对应哪几项能力（那边的行标题是开关文案的事实源）。
@@ -225,12 +278,15 @@ function PluginTreeBranch({
                         {/* 类型只在「与默认不同」时标出：核心插件与业务插件的差别在行为上真实存在
                             （随部署常驻 vs 随档位装载），逐行都写一遍「业务插件」只是重复噪声。 */}
                         {node.kind !== "feature" ? <span className="shrink-0 text-xs text-[var(--admin-text-muted)]">{KIND_LABELS[node.kind] ?? node.kind}</span> : null}
+                        {/* 多个前置时，其余前置在行内标出（与功能开放页同一套做法）。 */}
+                        {extraRequired.length ? <span className="shrink-0 text-xs text-[var(--admin-text-muted)]">也需 {extraRequired.join("、")}</span> : null}
                     </span>
                     {/* 次级行 = 这个插件在「功能开放」里对应哪几项能力（那边是开关文案的事实源）。
                         两页用同一套叫法，管理员才知道两处说的是不是同一件事。 */}
                     {capabilityTitles.length ? <span className="truncate text-xs text-[var(--admin-text-muted)]">{capabilityTitles.join("、")}</span> : null}
-                    {/* 折叠时依赖信息仍留在行内：窄屏退化成列表也不丢依赖。 */}
-                    {!expanded && children.length ? <span className="truncate text-xs text-[var(--admin-text-secondary)]">依赖 {children.map((child) => child.name).join("、")}</span> : null}
+                    {/* 折叠时依赖信息仍留在行内：窄屏退化成列表也不丢依赖。
+                        措辞与树的方向一致：这一行是基石，缩进在下面的是依赖它的插件。 */}
+                    {!expanded && children.length ? <span className="truncate text-xs text-[var(--admin-text-secondary)]">被 {children.map((child) => child.node.name).join("、")} 依赖</span> : null}
                     {/* 折叠时执行体摘要仍留在行内。 */}
                     {!expanded && executionBodies?.length ? (
                         <span className="truncate text-xs text-[var(--admin-text-secondary)]">
@@ -248,7 +304,20 @@ function PluginTreeBranch({
             {expanded && children.length ? (
                 <ul className="ml-2 flex flex-col border-l border-[var(--admin-border)] pl-3" style={{ borderColor: "var(--admin-border)" }}>
                     {children.map((child) => (
-                        <PluginTreeBranch key={child.id} node={child} depth={depth + 1} byId={byId} modules={modules} features={features} selectedId={selectedId} onSelect={onSelect} onTogglePlugin={onTogglePlugin} savingId={savingId} />
+                        <PluginTreeBranch
+                            key={child.node.id}
+                            node={child.node}
+                            extraRequired={child.extraRequired}
+                            depth={depth + 1}
+                            byId={byId}
+                            childrenOf={childrenOf}
+                            modules={modules}
+                            features={features}
+                            selectedId={selectedId}
+                            onSelect={onSelect}
+                            onTogglePlugin={onTogglePlugin}
+                            savingId={savingId}
+                        />
                     ))}
                 </ul>
             ) : null}

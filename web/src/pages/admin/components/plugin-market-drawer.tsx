@@ -47,7 +47,7 @@ export function PluginMarketDrawer({
                     <span className="text-xs text-[var(--admin-text-muted)]">{node.kind === "core-plugin" ? "核心插件" : "业务插件"}</span>
                 </div>
 
-                {/* 未装载 / 依赖未满足各有一条明确的警示行，说明段就不重复讲同一件事。 */}
+                {/* 未装载 / 前置依赖未满足各有一条明确的警示行，说明段就不重复讲同一件事。 */}
                 {state === "notLoaded" ? (
                     <p className="flex items-start gap-1.5 text-xs" style={{ color: "var(--admin-status-warning)" }}>
                         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -57,7 +57,7 @@ export function PluginMarketDrawer({
                 {state === "partial" ? (
                     <p className="flex items-start gap-1.5 text-xs" style={{ color: "var(--admin-status-warning)" }}>
                         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>依赖未满足：{dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后，本插件的能力才真正可用。</span>
+                        <span>前置依赖未满足：{dependencies.map((item) => item.name).join("、") || "依赖插件"}。前置打开之后，本插件的能力才真正可用。</span>
                     </p>
                 ) : null}
                 {state !== "notLoaded" && state !== "partial" ? <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">{explainPlugin(node, state, dependencies)}</p> : null}
@@ -71,8 +71,8 @@ export function PluginMarketDrawer({
                     )}
                 </section>
 
-                <section className="flex flex-col gap-1.5" aria-label="该插件依赖的插件">
-                    <h3 className="text-xs font-semibold text-[var(--admin-text)]">依赖的插件</h3>
+                <section className="flex flex-col gap-1.5" aria-label="该插件的前置依赖">
+                    <h3 className="text-xs font-semibold text-[var(--admin-text)]">前置依赖</h3>
                     {dependencies.length ? (
                         dependencies.map((dependency) => {
                             const dependencyState = pluginNodeState(dependency, byId, modules, features);
@@ -161,6 +161,6 @@ export function explainPlugin(node: PluginTreeNode, state: PluginNodeState, depe
     // 核心插件随部署常驻：不占档位模块位，改档位档案关不掉它（登记它会直接构建失败）。
     if (node.kind === "core-plugin") return "核心插件：随部署常驻，不占档位模块位（档位档案里登记它会直接构建失败，所以改部署档位关不掉它）。它的可切换性在运行期——每个执行体各自的启用配置，在「Agent 运行时」页配置。";
     if (state === "assembly") return "装配型插件：没有运行期开关，只随部署档位装载。要关掉它得改部署档位并重新部署。";
-    if (state === "partial") return `依赖未满足：${dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后这里才真正可用。`;
+    if (state === "partial") return `前置依赖未满足：${dependencies.map((item) => item.name).join("、") || "依赖插件"}。前置打开之后这里才真正可用。`;
     return "运行期开关：树上的总开关一次改掉本插件提供的全部能力，这里可以逐项调整。关掉后前台入口与能力一起消失，不必重新部署。";
 }

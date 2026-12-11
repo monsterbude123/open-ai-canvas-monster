@@ -300,3 +300,36 @@ test("依赖树的行为：前置在上、被依赖缩进在下、每个功能�
     assert.equal(parentOf("ecommerceEnabled"), "videoWorkbenchEnabled", "电商 Agent 应挂在共享前置（视频生成）下面");
     assert.deepEqual(extra, ["imageWorkbenchEnabled"], "另一个前置进 extraRequired，不丢依赖");
 });
+
+// 03-R4：插件市场页与功能开放页画的是**同一条依赖边**（电商 Agent 依赖创建台的能力），
+// 两页必须同向：前置（基石）在上、被依赖的缩进在下。
+// 方向反了管理员就会在两页之间得到相反的结论（这正是 03-R4 修的缺陷）。
+test("插件市场与功能开放的依赖树同向：前置在上、被依赖的缩进在下", async () => {
+    const { buildPluginTree } = await import("../src/pages/admin/components/plugin-market-tree.tsx");
+    const { DEPLOY_PLUGIN_TREE } = await import("../src/lib/deploy-modules.generated.ts");
+
+    const nodes = DEPLOY_PLUGIN_TREE.nodes.map((node) => ({
+        id: node.id,
+        kind: node.kind,
+        name: node.name,
+        capabilities: node.capabilities.map((capability) => ({ id: capability.id, feature: "feature" in capability ? capability.feature : undefined })),
+        dependencies: node.dependencies,
+    }));
+
+    const { roots, childrenOf } = buildPluginTree(nodes);
+    // 根 = 没有前置的那些插件（基石），电商 Agent 有前置所以不是根。
+    const rootIds = roots.map((link) => link.node.id);
+    assert.ok(!rootIds.includes("ecommerce"), "依赖别人（电商 Agent）不该是根");
+    assert.ok(rootIds.includes("workbench"), "不依赖别人的（创建台）应是根");
+    // 创建台的子节点 = 依赖它的插件 = 电商 Agent。
+    const children = childrenOf.get("workbench") ?? [];
+    assert.deepEqual(
+        children.map((link) => link.node.id),
+        ["ecommerce"],
+        "创建台的子节点应是依赖它的电商 Agent",
+    );
+    // 每个插件只出现一次（树不能把同一节点复制到多个前置下面）。
+    const allIds = [...rootIds, ...[...childrenOf.values()].flat().map((link) => link.node.id)];
+    assert.equal(new Set(allIds).size, allIds.length, "同一插件不能在依赖树里出现多次");
+    assert.equal(allIds.length, nodes.length, "依赖树必须包含全部插件");
+});

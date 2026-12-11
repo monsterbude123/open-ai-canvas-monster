@@ -594,7 +594,44 @@ func tsSource(pf profileFile, reg registry) []byte {
 	}
 	buf.WriteString("    ],\n")
 	buf.WriteString("} as const;\n")
+	// 能力 → 插件的归属映射（同一份声明派生出来的，不另手写第二份）。
+	buf.WriteString("\n")
+	buf.WriteString("/** 能力（运行期开关）→ 拥有它的插件 id。由清单的 contributes.capabilities 派生。 */\n")
+	fmt.Fprintf(&buf, "export const DEPLOY_CAPABILITY_OWNERS = %s as const;\n", tsCapabilityOwnerMap(reg))
 	return buf.Bytes()
+}
+
+// tsCapabilityOwnerMap 渲染「能力（运行期开关）→ 拥有它的插件」映射。
+//
+// 为什么要有它：「这个能力属于哪个插件」这件事只在清单里声明一次
+// （contributes.capabilities[].feature），前端不许再手写第二份
+// （D-03：插件清单是唯一事实源）。功能开放页原先给每行手写 module 字段，
+// 与清单各存一份，改一处忘另一处就会漂 ⇒ 由这里导出，前端直接读。
+//
+// 只收开关型能力（带 feature 的）；装配型能力没有运行期开关，不进映射。
+func tsCapabilityOwnerMap(reg registry) string {
+	owners := map[string]string{}
+	for _, key := range reg.pluginKeys {
+		for _, capability := range reg.capability[key] {
+			if capability.Feature == "" {
+				continue
+			}
+			owners[capability.Feature] = key
+		}
+	}
+	if len(owners) == 0 {
+		return "{}"
+	}
+	features := make([]string, 0, len(owners))
+	for feature := range owners {
+		features = append(features, feature)
+	}
+	sort.Strings(features)
+	items := make([]string, 0, len(features))
+	for _, feature := range features {
+		items = append(items, fmt.Sprintf("    %s: %q,", feature, owners[feature]))
+	}
+	return "{\n" + strings.Join(items, "\n") + "\n}"
 }
 
 // tsCapability 渲染一条能力：开关型带 feature（绑回既有运行期开关），装配型不带。

@@ -15,8 +15,10 @@ verify-feature-flag-runtime.mjs 判的是运行期 flag 的读写链路，web/te
  * 清单里每个插件声明两段能力：
  *   - contributes.capabilities —— 我提供什么能力（带 feature = 开关型，不带 = 装配型）；
  *   - requires.capabilities   —— 我需要什么能力（只有能力 id，提供方由声明推出）。
- * 面板的每一行带 `module`（= 该开关归哪个插件），这是清单的派生视图，不是第二份事实源。
- * 两者漂移时按清单改面板，脚本要指名是哪个 flag、该改哪一侧。
+ * 「哪个开关归哪个插件」只在清单里声明一次（contributes.capabilities[].feature），
+ * 生成器把它导出成 DEPLOY_CAPABILITY_OWNERS（web/src/lib/deploy-modules.generated.ts），
+ * 面板与本脚本都读那份生成物 —— 面板不再手写第二份归属（03-R4）。
+ * 两者漂移时按清单改，脚本要指名是哪个 flag、该改哪一侧。
  *
  * 判定五条：
  *   ① 面板行带 module 的每个 flag，其提供方插件必须声明一条带该 feature 的能力；
@@ -25,7 +27,7 @@ verify-feature-flag-runtime.mjs 判的是运行期 flag 的读写链路，web/te
  *   ④ requires.capabilities 的每条能力有且只有一个提供方（0 个 = MISSING_PROVIDER，多个 = AMBIGUOUS_PROVIDER）；
  *   ⑤ 装配型能力不得带 feature；每份清单至少声明一条能力。
  *
- * 抽取失配不许静默：面板行抽不出来 / 抽到的行没有 module，一律报 CAPABILITY_MISMATCH（红），
+ * 抽取失配不许静默：面板行抽不出来 / 生成物里的归属表抽不出来，一律报 CAPABILITY_MISMATCH（红），
  * 不许当成「没有提供方」放过——那会造出假绿。
  *
  * 用法：node scripts/verify-plugin-capabilities.mjs
@@ -43,6 +45,7 @@ import { loadPluginRegistry } from "./plugin-registry.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PANEL_SOURCE = "web/src/pages/admin/components/feature-availability-panel.tsx";
+const GENERATED_SOURCE = "web/src/lib/deploy-modules.generated.ts";
 
 // 环境门必须排在读仓库文件之前：没开环境的机器上不该先崩在「读不到文件」上。
 if (process.env.CANVAS_PLUGIN_CAPABILITIES === "0") {
@@ -62,20 +65,30 @@ function fail(code, message) {
  *
  * 先摘掉 `requires: [{ key: "...", effect: "..." }]`——那是「行依赖哪个前置」的声明，
  * 不是行本身；不摘的话 key 会被当成行抽出来，配对就错了。
- * 行的 module 取「本 key 到下一个 key 之间」这段文本里的 module —— 行对象里 module 紧跟 key，
- * 子开关（children）也按同样的形态嵌套。
+ *
+ * 03-R4 起「行归哪个插件」不再手写在面板里（面板手写第二份 = 两份事实源，改一处忘另一处就漂），
+ * 而是从生成物 DEPLOY_CAPABILITY_OWNERS 派生 ⇒ 归属从那份生成物读，行表只负责抽「有哪些行」。
  */
-function readPanelRows(source) {
+function readPanelRows(source, owners) {
     const withoutRequires = source.replace(/requires:\s*\[[^\]]*\]/g, "requires: []");
     const keyMatches = [...withoutRequires.matchAll(/key:\s*"([^"]+)"/g)];
-    const rows = [];
-    for (let index = 0; index < keyMatches.length; index++) {
-        const start = keyMatches[index].index + keyMatches[index][0].length;
-        const end = index + 1 < keyMatches.length ? keyMatches[index + 1].index : withoutRequires.length;
-        const module = /module:\s*"([^"]+)"/.exec(withoutRequires.slice(start, end));
-        rows.push({ key: keyMatches[index][1], module: module ? module[1] : "" });
+    return keyMatches.map((match) => ({ key: match[1], module: owners[match[1]] ?? "" }));
+}
+
+/**
+ * 读生成物里的「能力（开关）→ 拥有它的插件」映射。
+ *
+ * 这份映射由清单的 contributes.capabilities[].feature 派生（生成器写出），
+ * 是「哪个开关归哪个插件」的唯一声明处。
+ */
+function readCapabilityOwners(generated) {
+    const block = /export const DEPLOY_CAPABILITY_OWNERS = \{([\s\S]*?)\} as const;/.exec(generated);
+    if (!block) return null;
+    const owners = {};
+    for (const match of block[1].matchAll(/(\w+):\s*"([^"]+)"/g)) {
+        owners[match[1]] = match[2];
     }
-    return rows;
+    return owners;
 }
 
 /** 从面板源码抽可编辑开关名单（editableFeatureKeys）。 */
@@ -88,10 +101,15 @@ function readEditableFeatureKeys(source) {
 function main() {
     const registry = loadPluginRegistry(ROOT);
     const panel = readFileSync(path.join(ROOT, PANEL_SOURCE), "utf8");
-    const panelRows = readPanelRows(panel);
+    const generated = readFileSync(path.join(ROOT, GENERATED_SOURCE), "utf8");
+    const owners = readCapabilityOwners(generated);
+    // 抽取失配 = 判据本身失效：必须红，不许当成「没有提供方」放过。
+    if (!owners) {
+        fail("CAPABILITY_MISMATCH", `从 ${GENERATED_SOURCE} 抽不出 DEPLOY_CAPABILITY_OWNERS（抽取失配，判据失效）`);
+    }
+    const panelRows = readPanelRows(panel, owners ?? {});
     const editableKeys = new Set(readEditableFeatureKeys(panel));
 
-    // 抽取失配 = 判据本身失效：必须红，不许当成「没有提供方」放过。
     if (panelRows.length === 0) {
         fail("CAPABILITY_MISMATCH", `从 ${PANEL_SOURCE} 抽不出任何功能行（抽取失配，判据失效）`);
     }

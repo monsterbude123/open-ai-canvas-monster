@@ -128,11 +128,12 @@ test("抽屉给出说明、提供的能力与依赖插件的开关", () => {
     const text = drawer?.textContent ?? "";
 
     expect(text).toContain("提供的能力");
-    expect(text).toContain("依赖的插件");
+    // 前置依赖：市场树的方向是「基石在上、应用插件在下」，抽屉里的措辞跟着走（03-R4）。
+    expect(text).toContain("前置依赖");
     // 商品视频是嵌套子行，抽屉里必须能看到它与它绑的开关。
     expect(text).toContain("商品视频");
     expect(text).toContain("ecommerceVideoEnabled");
-    // 依赖插件（创建台）的能力开关也在抽屉里。
+    // 前置插件（创建台）的能力开关也在抽屉里。
     expect(text).toContain("创建台");
     expect(text).toContain("imageWorkbenchEnabled");
     // 装配型能力没有运行期开关，只说明它是什么。
@@ -144,12 +145,28 @@ test("折叠后依赖信息仍留在行内：窄屏退化成列表也不丢依�
     const openButtons = () => tree.querySelectorAll<HTMLButtonElement>('button[aria-label$="：查看说明与依赖"]').length;
     const before = openButtons();
 
-    const toggle = Array.from(tree.querySelectorAll<HTMLButtonElement>("button")).find((element) => element.getAttribute("aria-label") === "电商 Agent 的依赖");
+    // 依赖树方向（03-R4）：基石（创建台）在上，依赖它的应用插件（电商 Agent）缩进在下。
+    // 有子节点的是基石那一行。
+    const toggle = Array.from(tree.querySelectorAll<HTMLButtonElement>("button")).find((element) => element.getAttribute("aria-label") === "创建台 的依赖");
     expect(toggle).toBeDefined();
     await act(async () => toggle!.click());
 
     expect(openButtons()).toBe(before - 1);
-    expect(tree.textContent ?? "").toContain("依赖 创建台");
+    expect(tree.textContent ?? "").toContain("被 电商 Agent 依赖");
+});
+
+test("依赖树方向与「功能开放」页一致：基石在上，应用插件缩进在下", () => {
+    const tree = mount(<PluginMarketTree nodes={DEPLOY_PLUGIN_TREE.nodes} modules={{ ...DEPLOY_MODULES }} features={features()} onSelect={() => {}} />);
+
+    // 「创建台」提供图片生成/视频生成能力，「电商 Agent」依赖它 ⇒ 电商 Agent 是创建台的子节点。
+    const baseRow = Array.from(tree.querySelectorAll<HTMLLIElement>("li")).find((item) => (item.textContent ?? "").includes("创建台"));
+    expect(baseRow).toBeDefined();
+    const nestedNames = Array.from(baseRow?.querySelectorAll("li strong") ?? []).map((element) => element.textContent ?? "");
+    expect(nestedNames).toContain("电商 Agent");
+
+    // 电商 Agent 那一行不再有子节点（它依赖别人，不是被别人依赖）。
+    const appRow = Array.from(tree.querySelectorAll<HTMLLIElement>("li")).find((item) => (item.textContent ?? "").includes("电商 Agent") && !item.querySelector("li"));
+    expect(appRow).toBeDefined();
 });
 
 test("插件总开关一次改掉该插件的全部能力开关，并回写共享状态", async () => {
