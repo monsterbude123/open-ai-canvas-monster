@@ -1898,9 +1898,12 @@
         -webkit-line-clamp: 1;
     }
 
-    /* 计数/刷新等状态区跟在标题右侧同一行，不另起一行。 */
+    /* 计数/刷新等状态区跟在标题右侧同一行，不另起一行。
+       整行要允许换行：搜索框在 ≤1023px 本来就要独占一行（order:10 + basis:100%，
+       见 admin-global-search.css），不换行时最左的控件会被挤出屏幕
+       （页头最左的视图切换就点不到了）。 */
     .admin-page-actions {
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         justify-content: flex-end;
     }
 }

@@ -118,7 +118,8 @@ export function EmailSettingsPage() {
 
 export function FeatureAvailabilityPage() {
     const [status, setStatus] = useState<FeatureAvailabilityStatus | null>(null);
-    // 两种视图看同一份功能清单：依赖视图（按依赖关系排成树）与分组视图（按类型分组）。
+    // 三种视图看同一份功能清单：依赖视图（按依赖关系排成树）、分组视图（按类型分组）、
+    // 插件视图（按部署插件排成树，节点带整组热开关）。
     const [view, setView] = useState<FeatureView>("dependency");
     return (
         <AdminPageFrame
@@ -134,6 +135,7 @@ export function FeatureAvailabilityPage() {
                         options={[
                             { value: "dependency", label: "依赖" },
                             { value: "group", label: "分组" },
+                            { value: "plugin", label: "插件" },
                         ]}
                     />
                     <AdminStatusBadge label={`${status?.openCount ?? 0} / ${status?.total ?? 0} 已开放`} tone="neutral" />

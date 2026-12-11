@@ -4,34 +4,39 @@ import { Switch } from "@/pages/admin/ui/controls";
 import { AdminDrawer } from "@/pages/admin/ui/overlays";
 import type { FeatureAvailability } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
-import { featureTitleByKey } from "./feature-availability-panel";
-import { pluginNodeState, pluginRuntimeFlags, pluginStateBadge, isRuntimeFlag, type PluginNodeState, type PluginTreeCapability, type PluginTreeNode } from "./plugin-market-tree";
+import { pluginNodeState, pluginRuntimeFlags, pluginStateBadge, isRuntimeFlag, type PluginNodeState, type PluginTreeCapability, type PluginTreeNode } from "./plugin-tree-view";
 
 /**
  * 插件详情抽屉：说明、这个插件提供什么能力、它依赖哪些插件（依赖插件的能力开关也在这里）。
  *
- * 抽屉里的能力清单来自树常量（插件清单是唯一事实源）；开关的中文名借用功能开放面板的行标题，
- * 不在这里另抄一份文案（面板是运行期开关文案的事实源）。
+ * 抽屉里的能力清单来自树常量（插件清单是唯一事实源）；开关的中文名由调用方注入
+ * （功能开放面板是运行期开关文案的事实源），不在这里另抄一份文案。
  */
-export function PluginMarketDrawer({
+export function PluginTreeDrawer({
     node,
     nodes,
     modules,
     features,
+    featureTitles,
     open,
     onClose,
     onToggleCapability,
     savingId,
+    busy = false,
 }: {
     node: PluginTreeNode | null;
     nodes: readonly PluginTreeNode[];
     modules: Readonly<Record<string, boolean>>;
     features: FeatureAvailability;
+    /** 运行期开关的中文名（flag key → 名称）：由功能开放面板注入。 */
+    featureTitles: ReadonlyMap<string, string>;
     open: boolean;
     onClose: () => void;
     /** 单个能力的开关：改的就是既有功能开放 flag，不另立状态。 */
     onToggleCapability?: (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => void;
     savingId?: string;
+    /** 正在写：所有开关先禁用，避免并发写同一批 flag。 */
+    busy?: boolean;
 }) {
     if (!node) return null;
     const byId = new Map(nodes.map((item) => [item.id, item]));
@@ -65,7 +70,9 @@ export function PluginMarketDrawer({
                 <section className="flex flex-col gap-1.5" aria-label="该插件提供的能力">
                     <h3 className="text-xs font-semibold text-[var(--admin-text)]">提供的能力</h3>
                     {node.capabilities.length ? (
-                        node.capabilities.map((capability) => <CapabilityRow key={capability.id} node={node} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} disabled={state === "notLoaded"} />)
+                        node.capabilities.map((capability) => (
+                            <CapabilityRow key={capability.id} node={node} capability={capability} features={features} featureTitles={featureTitles} onToggle={onToggleCapability} savingId={savingId} busy={busy} disabled={state === "notLoaded"} />
+                        ))
                     ) : (
                         <p className="text-xs text-[var(--admin-text-muted)]">清单里没有声明能力。</p>
                     )}
@@ -84,7 +91,17 @@ export function PluginMarketDrawer({
                                         <AdminStatusBadge label={dependencyBadge.label} tone={dependencyBadge.tone} />
                                     </div>
                                     {dependency.capabilities.map((capability) => (
-                                        <CapabilityRow key={capability.id} node={dependency} capability={capability} features={features} onToggle={onToggleCapability} savingId={savingId} disabled={dependencyState === "notLoaded"} />
+                                        <CapabilityRow
+                                            key={capability.id}
+                                            node={dependency}
+                                            capability={capability}
+                                            features={features}
+                                            featureTitles={featureTitles}
+                                            onToggle={onToggleCapability}
+                                            savingId={savingId}
+                                            busy={busy}
+                                            disabled={dependencyState === "notLoaded"}
+                                        />
                                     ))}
                                 </div>
                             );
@@ -102,15 +119,19 @@ function CapabilityRow({
     node,
     capability,
     features,
+    featureTitles,
     onToggle,
     savingId,
+    busy = false,
     disabled = false,
 }: {
     node: PluginTreeNode;
     capability: PluginTreeCapability;
     features: FeatureAvailability;
+    featureTitles: ReadonlyMap<string, string>;
     onToggle?: (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => void;
     savingId?: string;
+    busy?: boolean;
     /** 本档位没装载这个插件：开关不可用（与功能开放面板对未装载行不摆开关同一约定）。 */
     disabled?: boolean;
 }) {
@@ -127,7 +148,7 @@ function CapabilityRow({
         );
     }
     const opened = features[flag];
-    const title = featureTitle(flag);
+    const title = featureTitles.get(flag) ?? flag;
     return (
         <div className="flex items-center gap-2">
             <span className="flex min-w-0 flex-1 flex-col">
@@ -139,7 +160,7 @@ function CapabilityRow({
             <Switch
                 checked={opened}
                 loading={savingId === node.id}
-                disabled={disabled || Boolean(savingId)}
+                disabled={disabled || busy}
                 onChange={(checked) => {
                     if (disabled) return;
                     onToggle?.(node, capability, checked);
@@ -148,11 +169,6 @@ function CapabilityRow({
             />
         </div>
     );
-}
-
-/** 运行期开关的中文名：功能开放面板的行标题（面板是开关文案的事实源，这里不再抄一份）。 */
-function featureTitle(flag: string): string {
-    return featureTitleByKey.get(flag) ?? flag;
 }
 
 /** 插件状态说明（树节点的徽标与这里的说明用同一套说法）。 */

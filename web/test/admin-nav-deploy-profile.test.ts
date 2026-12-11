@@ -16,7 +16,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { featureRowLink } from "../src/pages/admin/components/feature-availability-panel.tsx";
+import { allFeatureRows, featureRowLink } from "../src/pages/admin/components/feature-availability-panel.tsx";
+import { DEPLOY_CAPABILITY_OWNERS } from "../src/lib/deploy-modules.generated.ts";
 
 const ROUTER_SRC = fileURLToPath(new URL("../src/router.tsx", import.meta.url));
 const ADMIN_SHELL_SRC = fileURLToPath(new URL("../src/pages/admin/components/admin-shell.tsx", import.meta.url));
@@ -124,22 +125,23 @@ test("功能开放卡片：本档位未装载的域不给配置链接（那是�
 });
 
 test("功能开放卡片里声明的链接目标必须由它所属域的档位闸路由提供", () => {
-    const source = readFileSync(FEATURE_PANEL_SRC, "utf8");
+    // 卡片归哪个域，读生成物里的归属表（DEPLOY_CAPABILITY_OWNERS）——面板不再手写 module 字段，
+    // 这里也不能再从源码正则里抠那份已经不存在的手写声明。
     const gated = gatedAdminRoutes();
-    const links = [...source.matchAll(/link:\s*\{\s*to:\s*"([^"]+)"/g)].map((match) => match[1]);
+    const links = allFeatureRows.filter((row) => Boolean(row.link));
     assert.ok(links.length > 0, "没解析出任何功能卡片链接，判据本身失效");
     const dangling: string[] = [];
-    for (const match of source.matchAll(/link:\s*\{\s*to:\s*"([^"]+)"/g)) {
-        const link = match[1];
+    for (const row of links) {
+        const link = row.link!.to;
         const owner = gated.find((route) => route.adminPath === link);
         if (!owner) {
             dangling.push(`${link} 不在任何档位闸路由里（若是常驻页面请从本判据里排除）`);
             continue;
         }
-        // 卡片上这一行的 module 声明就在 link 之前，取同一段窗口比对。
-        const window = source.slice(Math.max(0, match.index - 600), match.index + 200);
-        if (!window.includes(`module: "${owner.module}"`)) {
-            dangling.push(`${link} 由 ${owner.module} 档位闸提供，卡片上却没写 module: "${owner.module}"`);
+        // 这一行归哪个插件域：来自生成物的归属表（唯一声明处）。
+        const ownerModule = DEPLOY_CAPABILITY_OWNERS[row.key as keyof typeof DEPLOY_CAPABILITY_OWNERS];
+        if (ownerModule !== owner.module) {
+            dangling.push(`${link} 由 ${owner.module} 档位闸提供，但功能「${row.title}」归 ${ownerModule ?? "(核心能力)"}`);
         }
     }
     assert.deepEqual(dangling, [], `\n${dangling.join("\n")}`);

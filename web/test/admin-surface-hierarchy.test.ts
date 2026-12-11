@@ -156,7 +156,10 @@ test("功能开放：细节进抽屉，页面本身不摊开", () => {
 
 test("功能开放：一屏放下：分组不占说明行、行高收紧", () => {
     // 分组说明不占版面（走 title 悬停），否则 13 行放不完一屏。
-    const groupHeader = FEATURE_PANEL.slice(FEATURE_PANEL.indexOf("afp-group-header"), FEATURE_PANEL.indexOf("afp-group-header") + 600);
+    // 面板里有两类分组头（分组视图的功能组、插件视图的插件组），这里只查**功能组**那一类。
+    const headers = [...FEATURE_PANEL.matchAll(/<header className="afp-group-header">[\s\S]*?<\/header>/g)].map((match) => match[0]);
+    const groupHeader = headers.find((header) => header.includes("group.description")) ?? "";
+    assert.ok(groupHeader !== "", "要能找到功能组的分组头");
     assert.ok(!groupHeader.includes("<p>{group.description}</p>"), "分组说明不单独占一行");
     assert.ok(groupHeader.includes("title={group.description}"), "分组说明改为悬停可见，不丢信息");
     const css = readSource("pages/admin/components/feature-availability-panel.css");
@@ -193,7 +196,17 @@ test("窄屏页头收敛：说明不独占一行、桌面专属控件不常驻",
     // 窄屏：页头横排（标题 + 计数/刷新同一行），不再竖排成两层。
     assert.ok(/admin-page-header\s*\{[^}]*flex-direction:\s*row/.test(narrow), "窄屏页头要横排，别让计数另起一行");
     assert.ok(narrow.includes(".admin-page-actions"), "窄屏要给状态区定同行规则");
-    assert.ok(/admin-page-actions\s*\{[^}]*flex-wrap:\s*nowrap/.test(narrow), "窄屏状态区不换行");
+    // 窄屏：状态区（视图切换 + 计数 + 刷新）**整体**跟在标题右侧同一行，不另起一行；
+    // 但页头这一行要允许换行——搜索框在 ≤1023px 本来就要独占一行
+    // （order:10 + basis:100%，见 admin-global-search.css），
+    // 不换行时最左的控件会被挤出屏幕（页头最左的视图切换就点不到了）。
+    assert.ok(/admin-page-actions\s*\{[^}]*flex-wrap:\s*wrap/.test(narrow), "窄屏页头行要允许换行，搜索框才有地方独占一行");
+    // 状态区自己不能换行：计数与刷新要各占一格，不该各起一行。
+    assert.ok(!/admin-feature-head-status\s*\{[^}]*flex-wrap:\s*wrap/.test(narrow), "窄屏状态区不换行");
+    // 搜索框「独占一行」与「页头行允许换行」是一对：少一个，最左的控件就会被挤出屏幕。
+    const searchCss = readSource("pages/admin/components/admin-global-search.css");
+    assert.ok(/admin-global-search\s*\{[^}]*flex-basis:\s*100%/.test(searchCss), "窄屏搜索框要独占一行");
+    assert.ok(/admin-global-search\s*\{[^}]*order:\s*10/.test(searchCss), "窄屏搜索框要排在状态区之后");
 
     // 窄屏：面包屑前缀（分组名 + 分隔符）隐藏——标题已是页面名，前缀冗余。
     assert.ok(/admin-page-location-section:first-child/.test(chromeCss), "窄屏要隐藏面包屑前缀");
@@ -245,18 +258,21 @@ test("依赖树从各功能自己声明的依赖推导，不在渲染层另立�
     }
 });
 
-test("功能开放有两种可切换的视图：依赖视图（树+类型标签）与分组视图（分组+依赖标签）", () => {
+test("功能开放有三种可切换的视图：依赖视图（树+类型标签）、分组视图（分组+依赖标签）与插件视图（部署插件树）", () => {
     // 视图切换由页面持有（与 Agent 记忆页的视图切换同一模式）。
     const routes = readSource("pages/admin/admin-route-pages.tsx");
     assert.ok(routes.includes("AdminSegmented<FeatureView>"), "页头要有视图切换控件");
     assert.ok(routes.includes('value: "dependency"'), "提供依赖视图");
     assert.ok(routes.includes('value: "group"'), "提供分组视图");
+    assert.ok(routes.includes('value: "plugin"'), "提供插件视图");
     assert.ok(routes.includes("view={view}"), "视图状态要传给面板");
-    // 两种视图各自带对方缺的那类信息。
+    // 各视图各自带对方缺的那类信息。
     assert.ok(FEATURE_PANEL.includes("afp-type-label"), "依赖视图要标类型");
     assert.ok(FEATURE_PANEL.includes("afp-dep-label"), "分组视图要标依赖");
     assert.ok(FEATURE_PANEL.includes("buildDependencyTree(allFeatureRows)"), "依赖视图用依赖树渲染");
-    assert.ok(FEATURE_PANEL.includes('view === "dependency"'), "两种视图按模式分别渲染");
+    assert.ok(FEATURE_PANEL.includes('view === "dependency"'), "各视图按模式分别渲染");
+    assert.ok(FEATURE_PANEL.includes('view === "plugin"'), "插件视图按模式单独渲染");
+    assert.ok(FEATURE_PANEL.includes("PluginTreeView"), "插件视图渲染部署插件树");
 });
 
 test("依赖树的行为：前置在上、被依赖缩进在下、每个功能只出现一次", () => {
@@ -301,11 +317,11 @@ test("依赖树的行为：前置在上、被依赖缩进在下、每个功能�
     assert.deepEqual(extra, ["imageWorkbenchEnabled"], "另一个前置进 extraRequired，不丢依赖");
 });
 
-// 03-R4：插件市场页与功能开放页画的是**同一条依赖边**（电商 Agent 依赖创建台的能力），
-// 两页必须同向：前置（基石）在上、被依赖的缩进在下。
-// 方向反了管理员就会在两页之间得到相反的结论（这正是 03-R4 修的缺陷）。
-test("插件市场与功能开放的依赖树同向：前置在上、被依赖的缩进在下", async () => {
-    const { buildPluginTree } = await import("../src/pages/admin/components/plugin-market-tree.tsx");
+// 03-R4：插件视图与功能开放页画的是**同一条依赖边**（电商 Agent 依赖创建台的能力），
+// 两处必须同向：前置（基石）在上、被依赖的缩进在下。
+// 方向反了管理员就会在两处得到相反的结论（这正是 03-R4 修的缺陷）。
+test("插件视图与功能开放的依赖树同向：前置在上、被依赖的缩进在下", async () => {
+    const { buildPluginTree, flattenPluginTree } = await import("../src/pages/admin/components/plugin-tree-view.tsx");
     const { DEPLOY_PLUGIN_TREE } = await import("../src/lib/deploy-modules.generated.ts");
 
     const nodes = DEPLOY_PLUGIN_TREE.nodes.map((node) => ({
@@ -332,4 +348,11 @@ test("插件市场与功能开放的依赖树同向：前置在上、被依赖�
     const allIds = [...rootIds, ...[...childrenOf.values()].flat().map((link) => link.node.id)];
     assert.equal(new Set(allIds).size, allIds.length, "同一插件不能在依赖树里出现多次");
     assert.equal(allIds.length, nodes.length, "依赖树必须包含全部插件");
+
+    // 展平后（面板一行一节点的读法）方向仍然是「基石在上、应用插件缩进在下」。
+    const flat = flattenPluginTree(nodes);
+    const depthOf = (id: string) => flat.find((row) => row.node.id === id)?.depth ?? -1;
+    assert.ok(depthOf("workbench") < depthOf("ecommerce"), "基石（创建台）应在应用插件（电商 Agent）之上");
+    assert.equal(depthOf("workbench"), 0, "基石是根行");
+    assert.equal(depthOf("ecommerce"), 1, "应用插件缩进一行");
 });

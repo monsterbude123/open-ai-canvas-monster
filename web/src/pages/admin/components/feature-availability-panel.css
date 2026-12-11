@@ -180,6 +180,30 @@
     color: var(--admin-text-muted);
 }
 
+/* 树行的折叠按钮：与行同高居中，不带缩进偏移（afp-row-branch 的偏移是给行内图标用的）。 */
+[data-admin-root] .afp-row-toggle {
+    display: grid;
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 0;
+    border-radius: var(--admin-radius-sm);
+    background: none;
+    color: var(--admin-text-muted);
+    cursor: pointer;
+}
+
+[data-admin-root] .afp-row-toggle:hover {
+    background: var(--admin-surface-2);
+    color: var(--admin-text-secondary);
+}
+
+/* 选中的行（插件视图里点开的那个节点）：用行底色标出，不加第二套高亮语言。 */
+[data-admin-root] .afp-row.is-selected {
+    background: var(--admin-row-hover);
+}
+
 [data-admin-root] .afp-row.is-off .afp-row-icon,
 [data-admin-root] .afp-row.is-blocked .afp-row-icon {
     color: var(--admin-text-muted);

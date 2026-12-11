@@ -8,11 +8,13 @@ import { Link } from "react-router";
 
 import { cn } from "@/lib/utils";
 import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
-import { DEPLOY_CAPABILITY_OWNERS } from "@/lib/deploy-modules.generated";
+import { DEPLOY_CAPABILITY_OWNERS, DEPLOY_MODULES, DEPLOY_PLUGIN_TREE } from "@/lib/deploy-modules.generated";
 import { InspirationFeedRow } from "@/lib/deploy-gated-modules";
 import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/services/api/auth";
 import { useUserStore, type FeatureAvailability, type HomeHallMode } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
+import { PluginTreeDrawer } from "./plugin-tree-drawer";
+import { PluginTreeView, pluginRuntimeFlags, type PluginTreeCapability, type PluginTreeNode } from "./plugin-tree-view";
 import "./feature-availability-panel.css";
 
 type FeatureKey =
@@ -228,11 +230,28 @@ const groupByRowKey = new Map(allFeatureRows.map((row) => [row.key, featureGroup
 /**
  * flag key → 功能的中文名（**功能开关文案的事实源**）。
  *
- * 插件市场页的抽屉与依赖树都从这里取名，不另抄一份：
- * 同一个能力在「功能开放」与「插件市场」两处必须叫同一个名字，
- * 否则管理员分不清两个页面是不是在说同一件事。
+ * 插件树视图与它的抽屉都从这里取名，不另抄一份：
+ * 同一个能力在「依赖 / 分组 / 插件」三个视图里必须叫同一个名字，
+ * 否则管理员分不清两处是不是在说同一件事。
  */
 export const featureTitleByKey = new Map(allFeatureRows.map((row) => [row.key as string, row.title]));
+
+/**
+ * 插件视图用的节点表：生成物（插件清单是唯一事实源），前端不另抄一份。
+ *
+ * 插件视图是「功能开放」的第三个看法，不是另一个页面的数据源——
+ * 同一批开关，换一个分组维度看而已。
+ */
+const pluginNodes: readonly PluginTreeNode[] = DEPLOY_PLUGIN_TREE.nodes;
+
+/** 档位里业务插件的装载情况（核心插件随部署常驻，不占档位模块位）。 */
+const pluginModuleCount = Object.keys(DEPLOY_MODULES).length;
+const loadedPluginCount = Object.values(DEPLOY_MODULES).filter(Boolean).length;
+
+/** 一个开关归哪个插件（派生值，不手写第二份）。 */
+function ownerPluginOf(key: string): string | undefined {
+    return (DEPLOY_CAPABILITY_OWNERS as Record<string, string | undefined>)[key];
+}
 
 /** 依赖视图的一行：功能 + 它在树里的位置 + 还有哪些依赖没被这行承载。 */
 export type DependencyNode = {
@@ -245,7 +264,13 @@ export type DependencyNode = {
     extraRequired: FeatureKey[];
 };
 
-export type FeatureView = "dependency" | "group";
+/**
+ * 功能清单的三种看法（同一批开关）：
+ * - dependency：按依赖关系排成树（前置在上）；
+ * - group：按类型分组平铺；
+ * - plugin：按部署插件排成树（基石在上、插件节点带整组热开关）。
+ */
+export type FeatureView = "dependency" | "group" | "plugin";
 
 /**
  * 按依赖关系把功能排成树：前置在上、被依赖的缩进在下。
@@ -366,6 +391,14 @@ export type FeatureAvailabilityStatus = {
     refresh: () => void;
 };
 
+/**
+ * 正在写的那一笔。
+ *
+ * 三种形态只有一个出口（见 commitFeatures）：单项开关、整组开关、首页模式。
+ * 形态记在这里是为了让界面知道「转圈的是哪一行」，不是为了多开几条写路径。
+ */
+type PendingSave = { kind: "feature"; key: FeatureKey } | { kind: "plugin"; id: string } | { kind: "homeHallMode" };
+
 export default function FeatureAvailabilityPanel({ onStatusChange, view = "group" }: { onStatusChange?: (status: FeatureAvailabilityStatus) => void; view?: FeatureView }) {
     const { message, modal } = App.useApp();
     const setGlobalFeatures = useUserStore((state) => state.setFeatures);
@@ -373,12 +406,13 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
     const [draftFeatures, setDraftFeatures] = useState<FeatureAvailability | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const [savingKey, setSavingKey] = useState<FeatureKey | "homeHallMode" | null>(null);
+    const [pending, setPending] = useState<PendingSave | null>(null);
     const [loadError, setLoadError] = useState("");
     const [saveError, setSaveError] = useState("");
     const [detailRow, setDetailRow] = useState<FeatureRow | null>(null);
+    const [selectedPluginId, setSelectedPluginId] = useState("");
     const requestVersionRef = useRef(0);
-    const saving = savingKey !== null;
+    const saving = pending !== null;
 
     const load = useCallback(
         async (initial = false, announce = false) => {
@@ -417,12 +451,16 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
         };
     }, [load]);
 
-    const setFeature = async (key: FeatureKey, enabled: boolean) => {
-        if (!savedFeatures || saving || savedFeatures[key] === enabled) return;
+    /**
+     * 写开关的唯一出口：一次 PATCH 落库 + 回显校验 + 回写共享状态 + 失败回滚。
+     *
+     * 单项开关、整组（插件）开关、首页模式都走它 ——
+     * 同一批 flag、同一接口、同一次回显校验，页面里不该出现第二条写路径。
+     */
+    const commitFeatures = async (expected: FeatureAvailability, pendingSave: PendingSave, describe: () => string) => {
         const previous = savedFeatures;
-        const expected = { ...savedFeatures, [key]: enabled };
         setDraftFeatures(expected);
-        setSavingKey(key);
+        setPending(pendingSave);
         setSaveError("");
         try {
             const result = await updateAdminFeatureAvailability(toEditablePayload(expected));
@@ -431,16 +469,38 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
             setSavedFeatures(value);
             setDraftFeatures(value);
             setGlobalFeatures(value);
-            const title = key === "frontendModelsEnabled" ? "模型来源" : featureByKey.get(key)?.title || "功能";
-            message.success(key === "frontendModelsEnabled" ? `${title}已切换为${enabled ? "前台模型目录" : "系统渠道"}` : `${title}已${enabled ? "开启" : "关闭"}，前台立即生效`);
+            message.success(describe());
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "保存功能开放配置失败";
             setDraftFeatures(previous);
             setSaveError(`${errorMessage}。已恢复修改前状态。`);
             message.error(errorMessage);
         } finally {
-            setSavingKey(null);
+            setPending(null);
         }
+    };
+
+    const setFeature = (key: FeatureKey, enabled: boolean) => {
+        if (!savedFeatures || saving || savedFeatures[key] === enabled) return;
+        const expected = { ...savedFeatures, [key]: enabled };
+        void commitFeatures(expected, { kind: "feature", key }, () => {
+            const title = key === "frontendModelsEnabled" ? "模型来源" : featureByKey.get(key)?.title || "功能";
+            return key === "frontendModelsEnabled" ? `${title}已切换为${enabled ? "前台模型目录" : "系统渠道"}` : `${title}已${enabled ? "开启" : "关闭"}，前台立即生效`;
+        });
+    };
+
+    /**
+     * 整组开关：一次改掉该插件提供的全部能力开关（含商品视频这种嵌套子行）。
+     * 写的是同一批 flag，走同一个出口（commitFeatures）——整组开关不另立一条写路径。
+     */
+    const setPluginFlags = (node: PluginTreeNode, enabled: boolean) => {
+        if (!savedFeatures || saving) return;
+        const flags = pluginRuntimeFlags(node);
+        if (!flags.length) return;
+        if (flags.every((flag) => savedFeatures[flag] === enabled)) return;
+        const expected = { ...savedFeatures };
+        for (const flag of flags) expected[flag] = enabled;
+        void commitFeatures(expected, { kind: "plugin", id: node.id }, () => `${node.name}的 ${flags.length} 项能力已${enabled ? "开启" : "关闭"}，前台立即生效`);
     };
 
     const requestFeatureChange = (key: FeatureKey, enabled: boolean) => {
@@ -467,7 +527,7 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
             });
             return;
         }
-        void setFeature(key, enabled);
+        setFeature(key, enabled);
     };
 
     // 状态摘要上报给页头（页头 actions 槽位渲染）：窄屏时顶部只留标题 + 计数 + 刷新，
@@ -487,30 +547,21 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
             refresh: () => void load(false, true),
         });
     }, [onStatusChange, reportedOpenCount, reportedPartialCount, saving, refreshing, load]);
-    const setHomeHallMode = async (mode: HomeHallMode) => {
+    const setHomeHallMode = (mode: HomeHallMode) => {
         if (!savedFeatures || saving || savedFeatures.homeHallMode === mode) return;
-        const previous = savedFeatures;
         const expected: FeatureAvailability = { ...savedFeatures, homeHallMode: mode };
-        setDraftFeatures(expected);
-        setSavingKey("homeHallMode");
-        setSaveError("");
-        try {
-            const result = await updateAdminFeatureAvailability(toEditablePayload(expected));
-            const value = parseFeatureAvailability(result.features);
-            if (!sameEditableFeatures(value, expected)) throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
-            setSavedFeatures(value);
-            setDraftFeatures(value);
-            setGlobalFeatures(value);
-            const label = mode === "discover" ? "发现广场" : mode === "both" ? "双 Tab 并存" : "灵感大厅";
-            message.success(`首页模式已切换为「${label}」，前台立即生效`);
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "保存首页发现模式失败";
-            setDraftFeatures(previous);
-            setSaveError(`${errorMessage}。已恢复修改前状态。`);
-            message.error(errorMessage);
-        } finally {
-            setSavingKey(null);
-        }
+        const label = mode === "discover" ? "发现广场" : mode === "both" ? "双 Tab 并存" : "灵感大厅";
+        void commitFeatures(expected, { kind: "homeHallMode" }, () => `首页模式已切换为「${label}」，前台立即生效`);
+    };
+
+    /**
+     * 插件抽屉里的单项能力开关：改的还是功能开放那一批 flag。
+     * 它落到同一个 requestFeatureChange（含积分 / 模型来源的二次确认），不另立通道。
+     */
+    const requestCapabilityChange = (node: PluginTreeNode, capability: PluginTreeCapability, enabled: boolean) => {
+        const flag = capability.feature;
+        if (!flag || !editableFeatureKeys.includes(flag as FeatureKey)) return;
+        requestFeatureChange(flag as FeatureKey, enabled);
     };
 
     if (loading && !draftFeatures) {
@@ -553,6 +604,12 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
     const partialCount = states.filter((state) => state === "partial").length;
     // 依赖视图的树：从各功能自己声明的 requires / children 推导，不另立依赖表。
     const dependencyTree = buildDependencyTree(allFeatureRows);
+    // 正在写的那一笔：行内转圈与开关禁用都读它（单项开关 / 整组开关 / 首页模式共用同一个出口）。
+    const savingKey = pending?.kind === "feature" ? pending.key : pending?.kind === "homeHallMode" ? "homeHallMode" : null;
+    // 插件视图的回执：整组开关转圈的是插件 id，单项开关转圈的是拥有它的那个插件。
+    const savingPluginId = pending?.kind === "plugin" ? pending.id : pending?.kind === "feature" ? ownerPluginOf(pending.key) : undefined;
+    const pluginById = new Map(pluginNodes.map((node) => [node.id, node] as const));
+    const selectedPlugin = selectedPluginId ? (pluginById.get(selectedPluginId) ?? null) : null;
 
     return (
         <div className="admin-settings-stack admin-feature-availability afp">
@@ -563,7 +620,33 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
                 </div>
             ) : null}
 
-            {view === "dependency" ? (
+            {view === "plugin" ? (
+                // 插件视图：同一批开关的第三种看法——按部署插件排成树（基石在上），
+                // 节点带整组热开关。写的是同一批 flag、同一接口、同一次回显校验。
+                <section className="afp-group" aria-label="按部署插件排列的功能">
+                    <header className="afp-group-header">
+                        <span className="afp-group-icon">
+                            <Boxes className="size-3.5" aria-hidden="true" />
+                        </span>
+                        <div className="afp-group-copy">
+                            <h2 title="同一个功能的另一种看法：按部署插件分组，插件节点带整组热开关">部署插件</h2>
+                        </div>
+                        <AdminStatusBadge label={`${loadedPluginCount} / ${pluginModuleCount} 个业务插件本档位已装载`} tone="neutral" />
+                    </header>
+                    <div className="afp-list">
+                        <PluginTreeView
+                            nodes={pluginNodes}
+                            features={draftFeatures}
+                            featureTitles={featureTitleByKey}
+                            selectedId={selectedPluginId}
+                            onSelect={(node) => setSelectedPluginId(node.id)}
+                            onTogglePlugin={setPluginFlags}
+                            savingId={savingPluginId}
+                            busy={saving}
+                        />
+                    </div>
+                </section>
+            ) : view === "dependency" ? (
                 // 依赖视图：按依赖关系排成树（前置在上、被依赖的缩进在下），行内标出类型。
                 <section className="afp-group" aria-label="按依赖关系排列的功能">
                     <div className="afp-list">
@@ -616,6 +699,19 @@ export default function FeatureAvailabilityPanel({ onStatusChange, view = "group
             )}
 
             <FeatureDetailDrawer row={detailRow} draft={draftFeatures} open={Boolean(detailRow)} onClose={() => setDetailRow(null)} />
+            {/* 插件详情抽屉：只在插件视图里开（点插件节点进来）。 */}
+            <PluginTreeDrawer
+                node={selectedPlugin}
+                nodes={pluginNodes}
+                modules={DEPLOY_MODULES}
+                features={draftFeatures}
+                featureTitles={featureTitleByKey}
+                open={Boolean(selectedPlugin)}
+                onClose={() => setSelectedPluginId("")}
+                onToggleCapability={requestCapabilityChange}
+                savingId={savingPluginId}
+                busy={saving}
+            />
         </div>
     );
 }

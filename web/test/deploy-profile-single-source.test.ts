@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { DEPLOY_MODULES } from "../src/lib/deploy-modules.generated.ts";
+import { DEPLOY_CAPABILITY_OWNERS, DEPLOY_MODULES } from "../src/lib/deploy-modules.generated.ts";
 import { deployEnabledModules, deployModuleEnabled, deployModuleMap, moduleEnabledIn } from "../src/lib/deploy-modules.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -99,12 +99,15 @@ test("personal 档位：被闸住的域一个都不装载，入口必然不出�
     const sidebarKeys = gatedKeys(readSource(SIDEBAR), /deployModuleEnabled\("([^"]+)"\)/g);
     const topBarKeys = gatedKeys(readSource(TOP_BAR), /deployModuleEnabled\("([^"]+)"\)/g);
     const shellKeys = gatedKeys(readSource(ADMIN_SHELL), /requireModule: "([^"]+)"/g);
-    const panelKeys = gatedKeys(readSource(FEATURE_PANEL), /module: "([^"]+)"/g);
+    // 功能开放卡片按档位闸的域 = 生成物里的「能力 → 拥有它的插件」归属表（03-R4 起：
+    // 面板不再手写 module 字段，归属只有一份声明处）。
+    const panelKeys = Object.values(DEPLOY_CAPABILITY_OWNERS);
 
     assert.ok(sidebarKeys.length > 0, "侧栏的域条目必须走档位闸");
     assert.ok(topBarKeys.length > 0, "顶栏的团队入口必须走档位闸");
     assert.ok(shellKeys.length > 0, "管理台菜单必须按档位闸");
     assert.ok(panelKeys.length > 0, "功能开放卡片必须按档位闸");
+    assert.ok(readSource(FEATURE_PANEL).includes("DEPLOY_CAPABILITY_OWNERS"), "功能开放面板必须读生成物里的归属表（不手写第二份）");
 
     for (const key of [...sidebarKeys, ...topBarKeys, ...shellKeys, ...panelKeys]) {
         assert.ok(key in DEPLOY_MODULES, `闸住的域 ${key} 必须登记在生成物里（不许出现清单外的 key）`);
@@ -117,7 +120,7 @@ test("full 档位：闸住的域全部装载，档位这一闸不改变今天的
     const sidebarKeys = gatedKeys(readSource(SIDEBAR), /deployModuleEnabled\("([^"]+)"\)/g);
     const topBarKeys = gatedKeys(readSource(TOP_BAR), /deployModuleEnabled\("([^"]+)"\)/g);
     const shellKeys = gatedKeys(readSource(ADMIN_SHELL), /requireModule: "([^"]+)"/g);
-    const panelKeys = gatedKeys(readSource(FEATURE_PANEL), /module: "([^"]+)"/g);
+    const panelKeys = Object.values(DEPLOY_CAPABILITY_OWNERS);
 
     for (const key of [...sidebarKeys, ...topBarKeys, ...shellKeys, ...panelKeys]) {
         assert.equal(moduleEnabledIn(full.modules, key), true, `full 档位下 ${key} 必须装载（否则档位这一闸误伤了今天的行为）`);
