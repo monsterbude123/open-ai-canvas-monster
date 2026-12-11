@@ -19,8 +19,16 @@ WORKDIR /src
 COPY backend/go.mod backend/go.sum ./backend/
 COPY backend/third_party ./backend/third_party
 COPY backend/cmd/deploy-profile ./backend/cmd/deploy-profile
+# 生成器要读执行体事实（候选清单 + 默认执行体），这两个仓内包是它的直接依赖：
+# internal/agent/runtime 依赖 internal/agent/contract，两者都只用标准库，不引入外部模块。
+# 少了这份拷贝，离线构建会把仓内包当外部模块去解析 ⇒ 报 "module lookup disabled by GOPROXY=off"。
+COPY backend/internal/agent/runtime ./backend/internal/agent/runtime
+COPY backend/internal/agent/contract ./backend/internal/agent/contract
 COPY deploy/profiles ./deploy/profiles
-# 生成器只用标准库，GOPROXY=off 保证构建期不联网、不漂移。
+# 生成器读插件清单拿「哪些插件、哪些能力、哪些依赖边」——清单是唯一事实源，必须整份拷进来。
+# 少了这份拷贝 ⇒ 生成器报「读取插件清单目录失败」（backend/Dockerfile 里对应的那一行是同样的意思）。
+COPY deploy/plugins ./deploy/plugins
+# 生成器只用标准库 + 上面两个仓内包，GOPROXY=off 保证构建期不联网、不漂移。
 RUN --mount=type=cache,target=/root/.cache/go-build mkdir -p /src/backend/internal/app /src/web/src/lib \
     && cd /src/backend \
     && GOPROXY=off go run ./cmd/deploy-profile -profile "$CANVAS_DEPLOY_PROFILE"
