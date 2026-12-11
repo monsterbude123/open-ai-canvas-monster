@@ -137,7 +137,7 @@ import { encodeChannelModel, logicalModelIDForConfig, modelDisplayName, modelOpt
 import { decodeChannelModel } from "@/lib/channel-model";
 import { modelSupportsImageInspection, selectImageInspectionModel } from "@/lib/canvas/image-to-previs-agent";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { useUserStore, useWidgets } from "@/stores/use-user-store";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { applyAgentCanvasPatches, refreshCanvasAfterAgent, prepareCanvasForCloudAction } from "@/services/user-data-sync";
 import { createAgentCanvasSync } from "@/services/agent-canvas-sync";
@@ -476,6 +476,8 @@ const EMPTY_IDS: string[] = [];
 const CONVERSATION_AUTOSAVE_DELAY_MS = 600;
 const CONVERSATION_AUTOSAVE_MAX_WAIT_MS = 3000;
 const EMPTY_REFERENCES: CanvasResourceReference[] = [];
+/** Agent 入口被收起后仍有路径叫开面板时的提示（管理员停了能跑的执行体）。 */
+const AGENT_ENTRY_UNAVAILABLE_TEXT = "Agent 助手已被管理员停用";
 const agentSkillLookupPattern = /@(?!\[)|@\[skill:|(?:^|\s)[/、]/u;
 
 /**
@@ -763,6 +765,17 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
         [],
     );
     const running = Boolean(run?.cleanupPending) || run?.status === "running" || run?.status === "queued" || run?.status === "waiting_approval" || run?.status === "waiting_user";
+    // Agent 入口的显隐是执行体配置的投影（/features 的 widgets["agent-launcher"]）：管理员把能跑的
+    // 执行体都停了，挂件跟着收起。进行中的 run 与待审批不受影响——收起入口不该让人看不到正在跑的东西。
+    const agentEntryAvailable = useWidgets()["agent-launcher"];
+    const agentEntryShown = agentEntryAvailable || running || Boolean(approval);
+    useEffect(() => {
+        if (agentEntryShown || !open) return;
+        // 入口已收起却还有路径把面板叫开（快捷键、页面里的「问 Agent」）：收起并说明原因。
+        // 所有入口都汇到这一个面板实例，在这里兜底比逐个入口拦更不容易漏。
+        onCollapse();
+        appMessage.info(AGENT_ENTRY_UNAVAILABLE_TEXT);
+    }, [agentEntryShown, open, onCollapse, appMessage]);
     const outbox = outboxStore?.conversationId === activeConversationId ? outboxStore.outbox : EMPTY_AGENT_OUTBOX;
     const outboxReady = outboxStore?.conversationId === activeConversationId;
     // 只订阅本画布的 Agent 活动。租约每次续期、保存确认都会通知；按整体版本号订阅会让面板跟着画布编辑反复重渲染。
@@ -3071,7 +3084,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
 
     return (
         <>
-            {launcherHost ? (
+            {!agentEntryShown ? null : launcherHost ? (
                 createPortal(
                     <Button
                         type="text"
@@ -3101,7 +3114,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel() {
                 <AgentLauncher theme={theme} statusColor={statusColor} approvalPending={Boolean(approval)} reducedMotion={Boolean(reducedMotion)} status={status} hidden={open} onOpen={onOpen} />
             )}
             <AnimatePresence>
-                {open ? (
+                {open && agentEntryShown ? (
                     <motion.aside
                         ref={panelElementRef}
                         initial={reducedMotion ? { opacity: 0 } : dock.active ? { opacity: 0, x: 24 } : { opacity: 0, y: 20, scale: 0.975 }}

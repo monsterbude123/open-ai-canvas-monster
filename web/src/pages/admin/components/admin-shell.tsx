@@ -61,7 +61,7 @@ import { cn } from "@/lib/utils";
 import { deployModuleEnabled, type DeployModuleKey } from "@/lib/deploy-modules";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
-import { useUserStore } from "@/stores/use-user-store";
+import { useUserStore, useWidgets } from "@/stores/use-user-store";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { getIsolatedAdminAntTheme } from "../theme/admin-ant-theme";
 import { AdminTooltip } from "../ui/controls";
@@ -410,6 +410,7 @@ function AdminThemeButton() {
 
 function MobileAdminNavigation() {
     const features = useUserStore((state) => state.features);
+    const agentLauncherVisible = useWidgets()["agent-launcher"];
     const location = useLocation();
     const visibleGroups = visibleNavigationGroups(features);
     // 与桌面侧栏同一规则按前缀匹配；当前页可能因功能关闭而不在菜单里但仍可直达。
@@ -443,9 +444,12 @@ function MobileAdminNavigation() {
                 </button>
             </Dropdown>
             <div className="flex shrink-0 items-center gap-1">
-                <button type="button" className="admin-mobile-navigation-action admin-mobile-agent-entry" aria-label="打开 Agent 助手" title="打开 Agent 助手" onClick={() => useGlobalAgentStore.getState().openAgent()}>
-                    <Bot className="size-4" />
-                </button>
+                {/* 与角落挂件同一个投影：Agent 入口被收起时（管理员停了能跑的执行体）不列。 */}
+                {agentLauncherVisible ? (
+                    <button type="button" className="admin-mobile-navigation-action admin-mobile-agent-entry" aria-label="打开 Agent 助手" title="打开 Agent 助手" onClick={() => useGlobalAgentStore.getState().openAgent()}>
+                        <Bot className="size-4" />
+                    </button>
+                ) : null}
                 <AdminTooltip title="返回创作台">
                     <Link to="/" className="admin-mobile-navigation-action" aria-label="返回创作台">
                         <Home className="size-4" aria-hidden="true" />

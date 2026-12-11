@@ -1873,21 +1873,31 @@
 @media (max-width: 767px) {
     .admin-page-header {
         flex-direction: row;
+        flex-wrap: wrap;
         align-items: flex-start;
         justify-content: space-between;
         gap: 8px;
         padding-bottom: 10px;
     }
 
+    /* 标题块的宽度预算从 120px 起步，有余量再长到自然宽度。操作区（状态 + 主题切换）放得下就与标题
+       同排；连这个宽度都留不出时（手机竖屏），操作区整块换到下一行并占满宽度。此前它挤在标题右侧
+       只剩一条窄缝：状态组向左压到标题上，主题切换被挤成单独一行。 */
+    .admin-page-header > :first-child {
+        flex: 1 1 120px;
+    }
+
+    /* 说明与页面名同一行；宽度不够时说明整块折到下一行并截断，不撑出横向滚动。 */
     .admin-page-title-block {
         display: flex;
         min-width: 0;
         flex: 1 1 auto;
-        flex-direction: column;
-        gap: 2px;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 8px;
+        row-gap: 2px;
     }
 
-    /* 说明与面包屑同一行：宽度不够时省略号截断，不撑出第二行。 */
     .admin-page-description {
         display: -webkit-box;
         overflow: hidden;
@@ -1898,10 +1908,8 @@
         -webkit-line-clamp: 1;
     }
 
-    /* 计数/刷新等状态区跟在标题右侧同一行，不另起一行。
-       整行要允许换行：搜索框在 ≤1023px 本来就要独占一行（order:10 + basis:100%，
-       见 admin-global-search.css），不换行时最左的控件会被挤出屏幕
-       （页头最左的视图切换就点不到了）。 */
+    /* 状态区靠右；操作区独占一行时（见上）状态 + 主题切换在同一行，搜索框在下一行
+       （order:10 + basis:100%，见 admin-global-search.css）。 */
     .admin-page-actions {
         flex-wrap: wrap;
         justify-content: flex-end;

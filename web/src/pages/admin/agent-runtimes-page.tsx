@@ -3,6 +3,7 @@ import { App, Button } from "antd";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 
 import { type AgentRuntimeView } from "@/lib/agent-runtime";
+import { refreshFeatureAvailability } from "@/lib/user-session";
 import { clearAgentRuntimeCache, getAdminAgentRuntimes, updateAdminAgentRuntime, type AgentRuntimeConfigPatch } from "@/services/api/agent-runtime";
 import { listAdminChannels } from "@/services/api/auth";
 import { AdminPageFrame } from "./components/admin-shell";
@@ -59,6 +60,9 @@ export default function AgentRuntimesPage() {
             // 画布面板与侧栏读的是同一份配置：保存后清缓存，下一次读取拿到最新值。
             clearAgentRuntimeCache();
             setRuntimes((current) => current.map((item) => (item.key === key ? updated : item)));
+            // Agent 入口的显隐是这份配置的投影（widgets["agent-launcher"]）：保存后把投影刷回 store，
+            // 停掉能跑的执行体时挂件当场收起，不用等下一次进工作台。刷新失败只记日志：配置本身已经保存。
+            void refreshFeatureAvailability().catch((error) => console.warn("Agent 入口显隐刷新失败", error));
             message.success(`${updated.displayName} 配置已保存`);
         } finally {
             setSavingKey("");

@@ -169,6 +169,20 @@ test("管理台有 Agent 运行时入口与页面，接口走管理端路径", (
     assert.ok(api.includes("updateAdminAgentRuntime"), "必须提供写入单个执行 Agent 配置的调用");
 });
 
+test("Agent 入口跟着执行体配置走：挂件、命令面板、管理台移动端按钮读同一个投影，保存配置后刷新投影", () => {
+    // 面板的行为（收起、留住在跑的轮次）由 cloud-agent-panel-sync.harness.tsx 用真实面板覆盖；这里钉住各入口的接线形态。
+    const panel = readSource("components/canvas/canvas-cloud-agent-panel.tsx");
+    assert.ok(panel.includes('useWidgets()["agent-launcher"]'), "面板必须从挂件投影取 Agent 入口的显隐，不另读一份执行体配置");
+    assert.ok(panel.includes("{!agentEntryShown ? null :"), "挂件要受入口显隐约束");
+    assert.ok(panel.includes("{open && agentEntryShown ? ("), "面板要受入口显隐约束");
+    const palette = readSource("components/layout/workspace-command-palette.tsx");
+    assert.ok(palette.includes('...(agentLauncherVisible ? [{ id: "agent"'), "命令面板的 Agent 条目要受入口显隐约束");
+    const shell = readSource("pages/admin/components/admin-shell.tsx");
+    assert.ok(shell.includes("{agentLauncherVisible ? ("), "管理台移动端的 Agent 按钮要受入口显隐约束");
+    const page = readSource("pages/admin/agent-runtimes-page.tsx");
+    assert.ok(page.includes("refreshFeatureAvailability()"), "保存执行体配置后必须把挂件投影刷回 store：入口显隐就是这份配置的投影");
+});
+
 test("管理页把不可用原因原样呈现：条目不隐藏、原因不吞掉", () => {
     const card = readSource("pages/admin/components/agent-runtime-card.tsx");
     const page = readSource("pages/admin/agent-runtimes-page.tsx");

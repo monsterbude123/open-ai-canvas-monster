@@ -53,7 +53,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     }, [pathname, userId, admin, features, referralAvailable]);
     const teamsEnabled = useUserStore((state) => state.features.teamsEnabled);
     useEffect(() => {
-        if (!userId || adminWorkspace) return;
+        if (!userId) return;
         let active = true;
         const refresh = async () => {
             if (document.visibilityState !== "visible") return;
@@ -66,13 +66,15 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         };
         // 挂载时也刷一次：只在 visibilitychange 上刷的话，**页面刷新 / 新开标签页**
         // 会继续用 localforage 里的旧值（实测：关掉「任务中心」后刷新页面，任务入口仍在）。
+        // 管理台工作区不能跳过：会话恢复的 payload 只有 features 没有 widgets，
+        // agent-launcher 挂件（角落的 Agent 入口）在管理台也渲染，跳过的话新开标签页先按默认值显示。
         void refresh();
         document.addEventListener("visibilitychange", refresh);
         return () => {
             active = false;
             document.removeEventListener("visibilitychange", refresh);
         };
-    }, [userId, adminWorkspace]);
+    }, [userId]);
     // Agent 停靠在画布右侧时，工作区让出同样的宽度，画布、顶栏和角落控件都不被遮挡。
     const agentDock = useAgentPanelDock();
     const agentDocked = Boolean(userId) && canvasEditor && agentDock.active;

@@ -28,6 +28,17 @@ test("后端：返回功能开关的三个接口都要带 widgets 投影（挂�
     assert.ok(withWidgets >= 3, `三个接口都要投影 widgets，实际只有 ${withWidgets} 处`);
 });
 
+test("后端：三个接口下发的 widgets 都带 Agent 启动器的投影（从执行体配置派生，不另开接口）", () => {
+    const handler = readBackend("internal/handler/feature_availability.go");
+    const withLauncher = (handler.match(/app\.WithAgentLauncher\(app\.ProjectWidgets\([^)]*\), svc\.AgentLauncherAvailable\(\)\)/g) || []).length;
+    const projected = (handler.match(/ProjectWidgets\(/g) || []).length;
+    // 每一处 flag 投影都要补上启动器：漏一处，那个接口下发的就是不带 agent-launcher 的旧形状。
+    assert.ok(projected >= 3, `三个接口都要投影 widgets，实际只有 ${projected} 处`);
+    assert.equal(withLauncher, projected, "每一处 widgets 投影都要带 Agent 启动器");
+    const binding = readBackend("internal/app/cloud_agent_runtime_binding.go");
+    assert.ok(binding.includes('key == "" && s.defaultAgentRuntimeDisabled()'), "不点名执行体的 run 必须跟着默认执行体的启停走，否则停用对默认链路不生效");
+});
+
 test("前端：setFeatures 没收到 widgets 时必须保留现值，不能重置为默认（默认 = 全开）", () => {
     const store = readSource("stores/use-user-store.ts");
     const block = store.slice(store.indexOf("setFeatures: (features, widgets)"), store.indexOf("setFeatures: (features, widgets)") + 400);
@@ -63,4 +74,9 @@ test("前端：页面挂载时必须刷一次功能开放状态（不能只靠 v
     const listenerAt = layout.indexOf('document.addEventListener("visibilitychange"');
     assert.ok(mountAt > 0, "挂载时必须主动刷一次功能开放状态");
     assert.ok(mountAt < listenerAt, "挂载刷新要挂在 visibilitychange 监听之前（同一处 effect 内）");
+    // 管理台工作区不能跳过：会话恢复的 payload 只有 features 没有 widgets，
+    // agent-launcher 挂件在管理台也渲染（管理员把执行体停了，新开的标签页要先按投影收起）。
+    const refreshEffect = layout.slice(layout.lastIndexOf("useEffect(() => {", mountAt), mountAt);
+    assert.ok(refreshEffect.includes("if (!userId) return;"), "挂载刷新的守卫只判登录态");
+    assert.ok(!refreshEffect.includes("adminWorkspace"), "挂载刷新不能跳过管理台工作区（agent-launcher 挂件在管理台也渲染）");
 });

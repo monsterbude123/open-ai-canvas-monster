@@ -196,17 +196,23 @@ test("窄屏页头收敛：说明不独占一行、桌面专属控件不常驻",
     // 窄屏：页头横排（标题 + 计数/刷新同一行），不再竖排成两层。
     assert.ok(/admin-page-header\s*\{[^}]*flex-direction:\s*row/.test(narrow), "窄屏页头要横排，别让计数另起一行");
     assert.ok(narrow.includes(".admin-page-actions"), "窄屏要给状态区定同行规则");
-    // 窄屏：状态区（视图切换 + 计数 + 刷新）**整体**跟在标题右侧同一行，不另起一行；
-    // 但页头这一行要允许换行——搜索框在 ≤1023px 本来就要独占一行
-    // （order:10 + basis:100%，见 admin-global-search.css），
-    // 不换行时最左的控件会被挤出屏幕（页头最左的视图切换就点不到了）。
+    // 页头这一行要允许换行：标题连 120px 都留不出时（手机竖屏），操作区整块换到下一行并占满宽度。
+    // 实测 393px：操作区挤在标题右侧只剩一条窄缝——状态组向左压到标题上，主题切换被挤成单独一行。
+    assert.ok(/admin-page-header\s*\{[^}]*flex-wrap:\s*wrap/.test(narrow), "窄屏页头要允许换行，操作区才挪得到下一行");
+    assert.ok(/admin-page-header > :first-child\s*\{[^}]*flex:\s*1 1 120px/.test(narrow), "标题块要从固定预算起步，操作区才知道何时放不下");
     assert.ok(/admin-page-actions\s*\{[^}]*flex-wrap:\s*wrap/.test(narrow), "窄屏页头行要允许换行，搜索框才有地方独占一行");
-    // 状态区自己不能换行：计数与刷新要各占一格，不该各起一行。
-    assert.ok(!/admin-feature-head-status\s*\{[^}]*flex-wrap:\s*wrap/.test(narrow), "窄屏状态区不换行");
     // 搜索框「独占一行」与「页头行允许换行」是一对：少一个，最左的控件就会被挤出屏幕。
     const searchCss = readSource("pages/admin/components/admin-global-search.css");
     assert.ok(/admin-global-search\s*\{[^}]*flex-basis:\s*100%/.test(searchCss), "窄屏搜索框要独占一行");
     assert.ok(/admin-global-search\s*\{[^}]*order:\s*10/.test(searchCss), "窄屏搜索框要排在状态区之后");
+    // 搜索框总是独占一行，不能占「与标题同排」的宽度预算；操作区只按状态 + 主题切换的需要占宽。
+    const searchNarrow = searchCss.slice(searchCss.lastIndexOf("@media (max-width: 767px)"));
+    assert.ok(/admin-page-actions\s*\{[^}]*width:\s*max-content/.test(searchNarrow), "操作区只按需要占宽，放得下才与标题同排");
+    assert.ok(/admin-global-search\s*\{[^}]*contain:\s*inline-size/.test(searchNarrow), "搜索框不占同排的宽度预算");
+    // 状态区与主题切换同一行：带「缺少依赖」计数放不下时组内自己换行，不把主题切换挤成单独一行。
+    const featureCss = readSource("pages/admin/components/feature-availability-panel.css");
+    assert.ok(/admin-feature-head-status\s*\{[^}]*flex-wrap:\s*wrap/.test(featureCss), "状态区放不下时要组内换行");
+    assert.ok(/admin-feature-head-status\s*\{[^}]*max-width:\s*calc\(100% - var\(--admin-control-h\)/.test(featureCss), "状态区要给主题切换留出位置");
 
     // 窄屏：面包屑前缀（分组名 + 分隔符）隐藏——标题已是页面名，前缀冗余。
     assert.ok(/admin-page-location-section:first-child/.test(chromeCss), "窄屏要隐藏面包屑前缀");

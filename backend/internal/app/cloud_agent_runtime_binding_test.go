@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"gorm.io/gorm"
+	"yingce/backend/internal/agent/runtime"
 	"yingce/backend/internal/model"
 )
 
@@ -172,6 +173,78 @@ func TestAgentRuntimeBindingRejectsLogicalModel(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "逻辑模型") {
 		t.Fatalf("逻辑模型必须被拒绝且原因可读：%v", err)
 	}
+}
+
+// TestAgentRuntimeBindingUnnamedRunFollowsDefaultRuntime 断言不点名执行体的 run 跟着
+// 默认执行体的启停走：没有配置行或仍启用时与今天一致；被显式停用则拒绝且原因点名它。
+// 面板默认不点名执行体，只拦点名的那一半等于「停用默认执行体」不生效。
+func TestAgentRuntimeBindingUnnamedRunFollowsDefaultRuntime(t *testing.T) {
+	unnamed := func() CloudAgentRequest {
+		req := CloudAgentRequest{ChannelID: "CHANNEL_000001", ChannelModelKey: "glm-5", Model: "glm-5"}
+		req.RunConfig = &CloudAgentRunConfig{}
+		return req
+	}
+	assertUntouched := func(t *testing.T, req CloudAgentRequest) {
+		t.Helper()
+		if req.ChannelID != "CHANNEL_000001" || req.ChannelModelKey != "glm-5" || req.Model != "glm-5" {
+			t.Fatalf("不点名执行体的 run 不该被改写：%+v", req)
+		}
+	}
+
+	t.Run("默认执行体没有配置行：放行", func(t *testing.T) {
+		svc, db := newAgentRuntimeTestService(t)
+		seedAgentRuntimeBindingChannel(t, db, "CHANNEL_000001", "glm-5")
+		req := unnamed()
+		if err := svc.applyAgentRuntimeBinding(&req); err != nil {
+			t.Fatalf("默认执行体未配置时不点名的 run 不该报错：%v", err)
+		}
+		assertUntouched(t, req)
+	})
+
+	t.Run("默认执行体仍启用：放行", func(t *testing.T) {
+		svc, db := newAgentRuntimeTestService(t)
+		seedAgentRuntimeBindingChannel(t, db, "CHANNEL_000001", "glm-5")
+		if err := db.Create(&model.AgentRuntimeConfig{
+			AgentKey: runtime.DefaultRuntime(), Enabled: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		req := unnamed()
+		if err := svc.applyAgentRuntimeBinding(&req); err != nil {
+			t.Fatalf("默认执行体启用时不点名的 run 不该报错：%v", err)
+		}
+		assertUntouched(t, req)
+	})
+
+	t.Run("默认执行体被显式停用：拒绝且原因点名它", func(t *testing.T) {
+		svc, db := newAgentRuntimeTestService(t)
+		seedAgentRuntimeBindingChannel(t, db, "CHANNEL_000001", "glm-5")
+		if err := db.Create(&model.AgentRuntimeConfig{
+			AgentKey: runtime.DefaultRuntime(), Enabled: false,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		req := unnamed()
+		err := svc.applyAgentRuntimeBinding(&req)
+		if err == nil || !strings.Contains(err.Error(), "已被管理员停用") {
+			t.Fatalf("默认执行体停用后不点名的 run 必须被拒绝且原因可读：%v", err)
+		}
+	})
+
+	t.Run("只停用别的执行体：不点名默认执行体的 run 不受影响", func(t *testing.T) {
+		svc, db := newAgentRuntimeTestService(t)
+		seedAgentRuntimeBindingChannel(t, db, "CHANNEL_000001", "glm-5")
+		if err := db.Create(&model.AgentRuntimeConfig{
+			AgentKey: "dsh", Enabled: false, ChannelID: "CHANNEL_000001", DefaultModelKey: "glm-5",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		req := unnamed()
+		if err := svc.applyAgentRuntimeBinding(&req); err != nil {
+			t.Fatalf("停用别的执行体不该拦住默认链路：%v", err)
+		}
+		assertUntouched(t, req)
+	})
 }
 
 // TestAgentRuntimeBindingNormalizesTaskModel 断言任务级模型的编码形态被归一成裸模型键：

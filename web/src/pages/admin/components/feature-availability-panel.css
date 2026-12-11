@@ -18,8 +18,14 @@
 }
 
 @media (max-width: 767px) {
+    /* 状态区与主题切换同一行：放不下时（带「缺少依赖」计数）组内自己换行，计数折到第二行，
+       不把主题切换挤成单独一行。宽度上限 = 整行减去主题切换与间距（操作区间距 8px，再留 8px 余量）。 */
     [data-admin-root] .admin-feature-head-status {
         gap: 6px;
+        min-width: 0;
+        max-width: calc(100% - var(--admin-control-h) - 16px);
+        flex-wrap: wrap;
+        justify-content: flex-end;
     }
 
     [data-admin-root] .admin-feature-head-status :is(.ant-tag, [class*="badge"]) {

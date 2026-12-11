@@ -21,6 +21,9 @@ package app
 //    「没有配置行」= 该执行 Agent 未配置：不绑定，其余行为与今天逐字一致。
 //    「配置了但没绑渠道/默认模型」是阻断项：管理员显式配置过的执行体不允许退回到
 //    「前端随便传」的链路——那正是配置形同虚设的形态。
+//
+//    没点名任何执行体的 run 走默认执行体：它没有配置行或仍启用时与今天一致；
+//    被显式停用则拒绝——否则「停用默认执行体」对默认不点名的面板不生效。
 
 import (
 	"errors"
@@ -125,7 +128,7 @@ func (s *Service) agentRuntimeConfigForRun(runConfig *CloudAgentRunConfig) (key 
 // applyAgentRuntimeBinding 归一任务级模型并按执行 Agent 的落库配置绑定渠道与模型。
 //
 // 判定顺序（取第一个阻断项即拒绝，理由都带可读原因）：
-// 任务级模型与逻辑模型互斥 → 执行 Agent 已停用 → 未绑定渠道与默认模型 →
+// 任务级模型与逻辑模型互斥 → 执行 Agent 已停用（没点名时看默认执行体）→ 未绑定渠道与默认模型 →
 // 任务级模型不属于生效渠道 → 模型不在允许范围 → 模型不属于生效渠道或已停用。
 //
 // 写入请求：渠道、渠道模型键、模型标识与任务级模型覆盖一起落成同一个值，
@@ -141,6 +144,11 @@ func (s *Service) applyAgentRuntimeBinding(req *CloudAgentRequest) error {
 		return err
 	}
 	if !configured {
+		// 没点名执行体 = 走默认执行体。管理员显式停用了默认执行体时，默认链路也要停：
+		// 面板默认不点名，只拦点名的 run 等于停用不生效。
+		if key == "" && s.defaultAgentRuntimeDisabled() {
+			return BadAuthRequest(fmt.Sprintf("默认执行 Agent %s 已被管理员停用", agentRuntimeDisplayName(runtime.DefaultRuntime())))
+		}
 		return s.applyCloudAgentTaskModelOnly(req, task)
 	}
 	display := agentRuntimeDisplayName(key)

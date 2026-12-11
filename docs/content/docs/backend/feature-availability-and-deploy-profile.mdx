@@ -115,8 +115,21 @@ node .local/deploy-matrix/matrix.mjs        # 10 组合（full/personal + 逐模
 
 1. **任何返回 `features` 的接口必须同时返回 `widgets`**（当前 `/features`、`/admin/settings/features` GET/PATCH 三处同源）。
 2. **前端 store 收到 `features` 但没有 `widgets` 时，保留现值**，不得重置为默认。
-3. **刷新时机**：页面挂载时也要刷一次。只挂在 `visibilitychange` 上的话，
-   页面刷新 / 新开标签页会继续用 localforage 里的旧值，「切换即保存，前台立即生效」不成立。
+3. **刷新时机**：页面挂载时也要刷一次，**包括管理台工作区**（早期它被跳过，但 `agent-launcher`
+   挂件在管理台也渲染）。只挂在 `visibilitychange` 上的话，页面刷新 / 新开标签页会继续用
+   localforage 里的旧值，「切换即保存，前台立即生效」不成立。
+
+**Agent 启动器走同一个投影通道，但来源不同**：前四个挂件从功能开关派生，`widgets["agent-launcher"]`
+从执行体配置（`agent_runtime_configs`）派生——功能开关里没有「Agent」这一项，不为它另开开关，也不另开接口。
+口径与 run 的准入一致（见 [Agent 运行时](/docs/backend/agent-runtime)）：
+
+- 默认执行体没有被显式停用（含未配置）→ `true`，全新部署开箱就有 Agent；
+- 默认执行体被显式停用，但另有已接入的执行体处于「已启用且绑定了渠道与默认模型」→ `true`；
+- 两者都不成立 → `false`：角落挂件、命令面板条目、管理台移动端按钮一起收起；
+  进行中的轮次与待审批仍留在面板里，跑完才收。
+
+Agent 入口的显隐只有这一个来源：各入口都读 `useWidgets()["agent-launcher"]`，不各自去读管理台的执行体清单
+（那份清单普通用户读不到，按它判断会让管理员关掉的 Agent 对普通用户仍然可见）。
 
 ### 2.5 契约
 
@@ -129,7 +142,8 @@ node .local/deploy-matrix/matrix.mjs        # 10 组合（full/personal + 逐模
 | 判据 | 位置 | 覆盖 |
 |---|---|---|
 | 组合穷举（8192 组合 × 档位交叉） | `web/test/feature-flag-combinations.test.ts` | 五态互斥穷尽 / 页头与分组计数一致 / 无孤儿 / 依赖如实列出 |
-| 挂件投影契约 | `web/test/feature-flag-widget-projection.test.ts` | 三接口带 widgets / store 不重置 / 会话路径补拉 / 挂载刷一次 / 管理台写回带 widgets |
+| 挂件投影契约 | `web/test/feature-flag-widget-projection.test.ts`、`backend/internal/handler/widget_projection_test.go` | 三接口带 widgets（含 `agent-launcher`）/ store 不重置 / 会话路径补拉 / 挂载刷一次 / 管理台写回带 widgets |
+| Agent 入口跟随执行体配置 | `backend/internal/app/agent_launcher_test.go`、`cloud_agent_runtime_binding_test.go`、`web/test/fixtures/cloud-agent-panel-sync.harness.tsx` | 投影各档配置 / 不点名的 run 跟默认执行体走 / 入口收起后挂件与面板一起收起、在跑的轮次留到结束 / 前后端挂件 key 逐一对照 |
 | 运行时组合（真实后端） | `scripts/verify-feature-flag-runtime.mjs` | 写入与 `/api/features` 逐项一致 / 开关关则 403 且原因可读 / admin 豁免语义 |
 | 档位域缺席 | `scripts/verify-deploy-profile-chunks.mjs` | 被关域的专属入口残留 = 0 |
 

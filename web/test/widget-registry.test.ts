@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-import { defaultWidgetAvailability, type WidgetKey } from "../src/lib/widget-registry";
+import { defaultWidgetAvailability } from "../src/lib/widget-registry";
 import { defaultFeatureAvailability, useUserStore } from "../src/stores/use-user-store";
 
-// backend/internal/app/widget_registry.go 的 ProjectWidgets 是 SSOT：
-// 这四个字符串就是后端投影 key 的逐一对照，类型层面 WidgetKey 也由它们构成，
-// satisfies 把编译期同源检查钉死在这里，后端增删 key 时此断言必须同步更新。
-const BACKEND_WIDGET_KEYS = ["credits-balance", "tasks-entry", "inspirations", "announcements"] as const satisfies readonly WidgetKey[];
+// backend/internal/app/widget_registry.go 是 SSOT：直接读它声明的 WidgetKey 常量，
+// 前端 WidgetKey 必须与后端投影 key 逐一相同——后端增删 key 而前端没跟上时这条会红，
+// 不靠手抄一份清单来对账。
+function backendWidgetKeys(): string[] {
+    const source = readFileSync(fileURLToPath(new URL("../../backend/internal/app/widget_registry.go", import.meta.url)), "utf8");
+    return [...source.matchAll(/Widget\w+\s+WidgetKey\s*=\s*"([^"]+)"/g)].map((match) => match[1]!).sort();
+}
 
 /**
  * 复位两份状态。widgets 必须**显式**传默认投影：
@@ -17,12 +22,20 @@ function resetWidgets() {
     useUserStore.getState().setFeatures(undefined, defaultWidgetAvailability);
 }
 
+test("TestWidgetRegistry: widget keys match the backend projection one for one", () => {
+    const backendKeys = backendWidgetKeys();
+    // 正则一条都没匹配上时不能悄悄通过。
+    expect(backendKeys.length).toBeGreaterThan(4);
+    expect(backendKeys).toContain("agent-launcher");
+    expect(Object.keys(defaultWidgetAvailability).sort()).toEqual(backendKeys);
+});
+
 test("TestWidgetRegistry: default availability keeps every widget on for old backends", () => {
-    expect([...Object.keys(defaultWidgetAvailability)].sort()).toEqual([...BACKEND_WIDGET_KEYS].sort());
     expect(defaultWidgetAvailability["credits-balance"]).toBe(true);
     expect(defaultWidgetAvailability["tasks-entry"]).toBe(true);
     expect(defaultWidgetAvailability.inspirations).toBe(true);
     expect(defaultWidgetAvailability.announcements).toBe(true);
+    expect(defaultWidgetAvailability["agent-launcher"]).toBe(true);
 });
 
 test("TestWidgetRegistry: partial projection merges over defaults instead of replacing them", () => {
