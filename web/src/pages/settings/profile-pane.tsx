@@ -26,6 +26,7 @@ import { Switch } from "@/components/ui/base/switch";
 import { useUserStore } from "@/stores/use-user-store";
 import { profileAvatarError, profilePasswordError, profileReauthReady, profileSecondsRemaining } from "./profile-validation";
 import "./profile-pane.css";
+import { ProfilePhone } from "./profile-phone";
 
 // 「我的空间积分」属团队域：核心侧的入口在 @/lib/space-domain（那里才有档位常量，
 // 动态 import 必须待在带档位常量的文件里，摇树才删得掉）。域关闭时这一块随域一起消失。
@@ -456,6 +457,16 @@ export function ProfilePane() {
                             </Form>
                         </section>
 
+                        <ProfilePhone
+                            key={profile.user.id}
+                            profile={profile}
+                            onSaved={(user) => {
+                                if (useUserStore.getState().user?.id !== user.id) return;
+                                useUserStore.getState().setUser(user);
+                                queryClient.setQueryData<UserProfile>(queryKey, (old) => (old ? { ...old, user } : old));
+                                void profileQuery.refetch();
+                            }}
+                        />
                         <section className="profile-security-card" aria-labelledby="profile-email-title">
                             <div className="profile-card-heading">
                                 <span className="profile-card-icon">

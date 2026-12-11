@@ -13,8 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// 124 = 本分支的 agent_runtime_configs 迁移（主线 120~123 已被已发布迁移占用，见下）。
-const CurrentSchemaVersion int64 = 124
+// 127 = 本分支的 agent_runtime_configs 迁移。主线 120~126 已被已发布迁移占用
+// （120 drama_batch_pipeline … 124 task_resource_references / 125 payment_reconciliation_bill_import /
+// 126 database_backup_jobs，见下），本分支这条先后让过两次位：初版占 120，第一次让位到 124，
+// 上游发布 124~126 后再让位到 127。账本改写见 normalizeAgentRuntimeConfigsMigration。
+const CurrentSchemaVersion int64 = 127
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -471,9 +474,52 @@ var schemaMigrations = []migration{
 	}},
 	{version: 122, name: "resource_objects", checksum: "sha256:resource-objects-v122", apply: migrateResourceObjects},
 	{version: 123, name: "canvas_transfer", checksum: "sha256:canvas-transfer-v123", apply: migrateCanvasTransfer},
+	{version: 124, name: "task_resource_references", checksum: "sha256:task-resource-references-v124", apply: migrateTaskResourceReferences},
+	{version: 125, name: "payment_reconciliation_bill_import", checksum: "sha256:payment-reconciliation-bill-import-v125", apply: migratePaymentReconciliationBillImport},
+	{version: 126, name: "database_backup_jobs", checksum: "sha256:database-backup-jobs-v126", apply: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.DatabaseBackup{})
+	}},
 	{version: agentRuntimeConfigsMigrationVersion, name: agentRuntimeConfigsMigrationName, checksum: agentRuntimeConfigsMigrationChecksum, apply: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.AgentRuntimeConfig{})
 	}},
+}
+
+func migratePaymentReconciliationBillImport(tx *gorm.DB) error {
+	for _, change := range []struct {
+		entity any
+		fields []string
+	}{
+		{&model.PaymentReconciliationRun{}, []string{"BillImportedAt", "AttemptID"}},
+		{&model.PaymentReconciliationItem{}, []string{"ProviderPaidAt", "CheckedAt"}},
+	} {
+		if !tx.Migrator().HasTable(change.entity) {
+			if err := tx.AutoMigrate(change.entity); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, field := range change.fields {
+			if !tx.Migrator().HasColumn(change.entity, field) {
+				if err := tx.Migrator().AddColumn(change.entity, field); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// These external identifiers are never used as database lookup keys.
+	if err := tx.Exec("DROP INDEX IF EXISTS idx_payment_reconciliation_items_merchant_order_no").Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("DROP INDEX IF EXISTS idx_payment_reconciliation_items_provider_trade_no").Error; err != nil {
+		return err
+	}
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec(`ALTER TABLE payment_reconciliation_items
+		ALTER COLUMN merchant_order_no TYPE text,
+		ALTER COLUMN provider_trade_no TYPE text,
+		ALTER COLUMN currency TYPE text`).Error
 }
 
 func migrateRedeemBatchLimitsAndCapabilityPools(tx *gorm.DB) error {
@@ -1331,30 +1377,48 @@ func migrateSchemaV12(tx *gorm.DB) error {
 	return nil
 }
 
-// 本分支的 agent_runtime_configs 迁移在分支上占 120，与主线已发布的 120（drama_batch_pipeline）撞号。
-// 按「已发布一侧让位」的约定：主线 120~123 保持不动，本分支这条迁到 124，
-// 并用 normalizeAgentRuntimeConfigsMigration 归一已经按旧号记账的库（不让用户手工改库）。
+// 本分支的 agent_runtime_configs 迁移与主线已发布迁移两次撞号：初版占 120（撞主线 120
+// drama_batch_pipeline），第一次让位到 124；上游随后发布 124~126，再让位到 127。
+// 按「已发布一侧让位」的约定：主线 120~126 保持不动，并用 normalizeAgentRuntimeConfigsMigration
+// 归一已经按旧号（120 或分支侧 124）记账的库（不让用户手工改库）。
 const (
 	agentRuntimeConfigsMigrationName           = "agent_runtime_configs"
-	agentRuntimeConfigsMigrationVersion  int64 = 124
-	agentRuntimeConfigsMigrationChecksum       = "sha256:agent-runtime-configs-v124-20261206"
-	// 旧身份：分支侧曾用 120 + v120 校验和记账，已按旧号记账的库靠它识别。
-	agentRuntimeConfigsLegacyVersion  int64 = 120
-	agentRuntimeConfigsLegacyChecksum       = "sha256:agent-runtime-configs-v120-20261206"
+	agentRuntimeConfigsMigrationVersion  int64 = 127
+	agentRuntimeConfigsMigrationChecksum       = "sha256:agent-runtime-configs-v127-20261211"
 )
 
-// normalizeAgentRuntimeConfigsMigration 把「按分支旧号（120）记账的 agent_runtime_configs」
-// 改写成新号（124）。只认完整的旧身份（名字 + 校验和都匹配）才改写，其余一律不动。
-// 已经有更晚的迁移记录时拒绝自动改写——那种库的主线迁移已经跑过，手工核对比自动猜安全。
+// agentRuntimeConfigsLegacyIdentities 是这条迁移的历史记账身份（按时间先后）：
+// 初版 120 + v120 校验和；第一次让位后的分支侧 124 + v124 校验和。
+// 已经按任一旧身份记账的库靠它们识别，其余身份一律不动。
+var agentRuntimeConfigsLegacyIdentities = []struct {
+	version  int64
+	checksum string
+}{
+	{120, "sha256:agent-runtime-configs-v120-20261206"},
+	{124, "sha256:agent-runtime-configs-v124-20261206"},
+}
+
+// normalizeAgentRuntimeConfigsMigration 把「按旧号记账的 agent_runtime_configs」改写成新号（127）。
+// 只认完整的历史身份（名字 + 校验和都匹配）才改写，其余一律不动。
+// 已经有更晚的迁移记录时拒绝自动改写——那种库的后续迁移已经跑过，手工核对比自动猜安全。
 func normalizeAgentRuntimeConfigsMigration(tx *gorm.DB) error {
+	for _, legacy := range agentRuntimeConfigsLegacyIdentities {
+		if err := rewriteAgentRuntimeConfigsMigration(tx, legacy.version, legacy.checksum); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func rewriteAgentRuntimeConfigsMigration(tx *gorm.DB, legacyVersion int64, legacyChecksum string) error {
 	var legacy schemaMigration
-	if err := tx.First(&legacy, "version = ?", agentRuntimeConfigsLegacyVersion).Error; err != nil {
+	if err := tx.First(&legacy, "version = ?", legacyVersion).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
 		return fmt.Errorf("读取 agent 运行时配置迁移记录：%w", err)
 	}
-	if legacy.Name != agentRuntimeConfigsMigrationName || legacy.Checksum != agentRuntimeConfigsLegacyChecksum {
+	if legacy.Name != agentRuntimeConfigsMigrationName || legacy.Checksum != legacyChecksum {
 		return nil
 	}
 

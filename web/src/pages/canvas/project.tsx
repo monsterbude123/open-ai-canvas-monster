@@ -1755,6 +1755,7 @@ function CanvasViewportPage() {
             return next;
         });
     }, []);
+    const getNodeFromContent = useCallback((nodeId: string) => nodesRef.current.find((node) => node.id === nodeId), []);
     const pendingMediaUpdatesRef = useRef(new Map<string, (node: CanvasNodeData) => CanvasNodeData>());
     const mediaUpdateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const updateMediaNodeFromContent = useCallback((nodeId: string, update: (node: CanvasNodeData) => CanvasNodeData) => {
@@ -1787,10 +1788,12 @@ function CanvasViewportPage() {
             deleteNode: deleteNodeFromContent,
             updateMetadata: updateNodeMetadataFromContent,
             updateNode: updateNodeFromContent,
+            getNode: getNodeFromContent,
             updateMediaNode: updateMediaNodeFromContent,
             openArtCritique,
             addPanoramaCaptureNode,
             extractLayerMaterials,
+            toggleBatchExpanded,
             openMediaVersions: (node: CanvasNodeData) => setMediaVersionNodeId(node.id),
             dramaStaleNodeIds: drama.staleNodeIds,
             refreshFromDrama: drama.active ? drama.refreshNode : undefined,
@@ -1804,11 +1807,13 @@ function CanvasViewportPage() {
             drama.staleNodeIds,
             duplicateNodeFromContent,
             extractLayerMaterials,
+            getNodeFromContent,
             openArtCritique,
             replaceCanvasNodeMedia,
             updateMediaNodeFromContent,
             updateNodeFromContent,
             updateNodeMetadataFromContent,
+            toggleBatchExpanded,
         ],
     );
     const { dismissLastAgentChange, lastAgentChange, undoAgentOps, viewLastAgentChange } = useCanvasOperationHistory({
@@ -3016,12 +3021,14 @@ function CanvasViewportPage() {
         },
         [deleteNodes, nodesRef],
     );
-    // 平台唯一的 Agent 面板挂在布局上；画布只发布自己的上下文。画布加载完成前不发布，避免以未保存画布绑定运行。
+    // 草稿也需要绑定 Agent 的发送目标，服务端确认的画布版本从 1 开始。
     const publishAgentCanvas = useGlobalAgentStore((state) => state.setCanvas);
+    const hasCloudRevision = (currentProject?.revision ?? 0) > 0;
     useEffect(() => {
         if (!projectLoaded || !projectId) return;
         publishAgentCanvas({
             canvasId: projectId,
+            hasCloudRevision,
             domainProjectId: currentProject?.projectId,
             canvasNodes: nodes,
             runningNodeId,
@@ -3040,6 +3047,7 @@ function CanvasViewportPage() {
     }, [
         projectLoaded,
         projectId,
+        hasCloudRevision,
         currentProject?.projectId,
         nodes,
         runningNodeId,
