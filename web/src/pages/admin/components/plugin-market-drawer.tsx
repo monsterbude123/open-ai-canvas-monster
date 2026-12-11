@@ -4,7 +4,7 @@ import { Switch } from "@/pages/admin/ui/controls";
 import { AdminDrawer } from "@/pages/admin/ui/overlays";
 import type { FeatureAvailability } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
-import { featureGroups } from "./feature-availability-panel";
+import { featureTitleByKey } from "./feature-availability-panel";
 import { pluginNodeState, pluginRuntimeFlags, pluginStateBadge, isRuntimeFlag, type PluginNodeState, type PluginTreeCapability, type PluginTreeNode } from "./plugin-market-tree";
 
 /**
@@ -45,11 +45,9 @@ export function PluginMarketDrawer({
                 <div className="flex flex-wrap items-center gap-2">
                     <AdminStatusBadge label={badge.label} tone={badge.tone} />
                     <span className="text-xs text-[var(--admin-text-muted)]">{node.kind === "core-plugin" ? "核心插件" : "业务插件"}</span>
-                    <span className="text-xs text-[var(--admin-text-muted)]">{node.id}</span>
                 </div>
 
-                <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">{explainPlugin(node, state, dependencies)}</p>
-
+                {/* 未装载 / 依赖未满足各有一条明确的警示行，说明段就不重复讲同一件事。 */}
                 {state === "notLoaded" ? (
                     <p className="flex items-start gap-1.5 text-xs" style={{ color: "var(--admin-status-warning)" }}>
                         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
@@ -62,6 +60,7 @@ export function PluginMarketDrawer({
                         <span>依赖未满足：{dependencies.map((item) => item.name).join("、") || "依赖插件"}。依赖打开之后，本插件的能力才真正可用。</span>
                     </p>
                 ) : null}
+                {state !== "notLoaded" && state !== "partial" ? <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">{explainPlugin(node, state, dependencies)}</p> : null}
 
                 <section className="flex flex-col gap-1.5" aria-label="该插件提供的能力">
                     <h3 className="text-xs font-semibold text-[var(--admin-text)]">提供的能力</h3>
@@ -129,7 +128,6 @@ function CapabilityRow({
     }
     const opened = features[flag];
     const title = featureTitle(flag);
-
     return (
         <div className="flex items-center gap-2">
             <span className="flex min-w-0 flex-1 flex-col">
@@ -152,11 +150,9 @@ function CapabilityRow({
     );
 }
 
-/** 运行期开关的中文名：功能开放面板的行标题（面板是开关文案的事实源）。 */
-const FEATURE_TITLES = new Map<string, string>(featureGroups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.children || [])])).map((row) => [row.key as string, row.title]));
-
+/** 运行期开关的中文名：功能开放面板的行标题（面板是开关文案的事实源，这里不再抄一份）。 */
 function featureTitle(flag: string): string {
-    return FEATURE_TITLES.get(flag) ?? flag;
+    return featureTitleByKey.get(flag) ?? flag;
 }
 
 /** 插件状态说明（树节点的徽标与这里的说明用同一套说法）。 */

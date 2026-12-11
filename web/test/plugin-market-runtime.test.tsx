@@ -133,22 +133,15 @@ async function mountMarket(readError = false, runtimes: AgentRuntimeView[] = [])
     return host;
 }
 
-test("市场树列出生成物里的候选执行体，当前默认与生成物一致", async () => {
-    const tree = await mountMarket(false, [runtimeEntry(), runtimeEntry({ key: "dsh", displayName: "DSH", type: "cli", cliCommand: "dsh", minVersion: "0.2.2-rc.5", status: "cli_missing", reason: "DSH 未安装：PATH 上找不到该命令" })]);
-
-    const text = tree.textContent ?? "";
-    // 候选集合 = 生成物里的候选清单（前端不另抄一份）。
-    for (const candidate of DEPLOY_PLUGIN_TREE.executionBodies) {
-        expect(text).toContain(candidate.displayName);
-    }
-    // 当前默认读生成物的 defaultExecutionBody（页面不写死 "pi"）。
-    expect(DEPLOY_PLUGIN_TREE.defaultExecutionBody).toBe("pi");
-    expect(text).toContain("当前默认：Pi（pi）");
-    // 配置入口只有既有执行体管理页那一个：市场页只读。
-    expect(tree.querySelector('a[href="/admin/agent-runtimes"]')).not.toBeNull();
-});
-
-test("停用的执行体显示为「已停用」，缺依赖的执行体显示既有 6 态里的那一态", async () => {
+/**
+ * 边界断言（03-R3）：市场页**只读**执行体这一组 core plugin，
+ * 不复制 Agent 运行时页的正文（逐个执行体的状态、还差什么、下一步、启停配置）。
+ *
+ * 这条断言原来不存在（旧版市场页把运行时页的表格正文复制了一份只读版），
+ * 是本次边界收敛的判据：三个页面各说各的 —— 功能开放说能力、
+ * 插件市场说插件、Agent 运行时说执行体。
+ */
+test("市场页不复述 Agent 运行时页的正文（同一配置不出现第二个入口）", async () => {
     const tree = await mountMarket(false, [
         runtimeEntry(),
         runtimeEntry({ key: "dramagon", displayName: "Dramagon", enabled: false, status: "disabled", reason: "已停用" }),
@@ -156,10 +149,32 @@ test("停用的执行体显示为「已停用」，缺依赖的执行体显示�
     ]);
 
     const text = tree.textContent ?? "";
-    expect(text).toContain("已停用");
-    expect(text).toContain("适配器未接入");
-    // 运行期清单里没有的候选（dsh / claude-code）按既有 6 态里对应的那一态显示，不新造状态。
-    expect(text).toContain("CLI 未安装");
+    // 运行时页的正文词汇不该出现在市场页上。
+    for (const runtimePageWord of ["还差什么", "下一步：", "已停用", "适配器未接入", "CLI 未安装", "未配置模型"]) {
+        expect(text).not.toContain(runtimePageWord);
+    }
+    // 市场页只给摘要：默认执行体是谁 + 候选名 + 去配置的入口。
+    expect(text).toContain("当前默认：Pi（pi）");
+    expect(text).toContain("在「Agent 运行时」页配置执行体");
+    expect(tree.querySelector('a[href="/admin/agent-runtimes"]')).not.toBeNull();
+    // 市场页不读执行体清单：不再向 /admin/agent-runtimes 发请求（那是运行时页的取值通道）。
+    const requestedUrls = (http.get as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((call) => String(call[0]));
+    expect(requestedUrls.some((url) => url.startsWith("/admin/agent-runtimes"))).toBe(false);
+});
+
+test("市场树给出默认执行体与候选清单，两者都来自生成物", async () => {
+    const tree = await mountMarket(false, [runtimeEntry(), runtimeEntry({ key: "dsh", displayName: "DSH", type: "cli", cliCommand: "dsh", minVersion: "0.2.2-rc.5", status: "cli_missing", reason: "DSH 未安装：PATH 上找不到该命令" })]);
+
+    const text = tree.textContent ?? "";
+    // 当前默认读生成物的 defaultExecutionBody（页面不写死 "pi"）。
+    expect(DEPLOY_PLUGIN_TREE.defaultExecutionBody).toBe("pi");
+    expect(text).toContain("当前默认：Pi（pi）");
+    // 候选集合 = 生成物里的候选清单（前端不另抄一份）：名字逐个列出，但不带运行期状态。
+    for (const candidate of DEPLOY_PLUGIN_TREE.executionBodies) {
+        expect(text).toContain(candidate.displayName);
+    }
+    // 配置入口只有既有执行体管理页那一个：市场页只读。
+    expect(tree.querySelector('a[href="/admin/agent-runtimes"]')).not.toBeNull();
 });
 
 test("折叠核心插件节点时，候选数量与当前默认仍留在行内（窄屏退化不丢信息）", async () => {
@@ -171,19 +186,4 @@ test("折叠核心插件节点时，候选数量与当前默认仍留在行内�
 
     const text = tree.textContent ?? "";
     expect(text).toContain("个候选执行体，当前默认 Pi");
-});
-
-test("执行体清单读取失败时显示「读取失败」并给重试入口，不显示成「不可用」", async () => {
-    const tree = await mountMarket(true, []);
-
-    const text = tree.textContent ?? "";
-    expect(text).toContain("读取失败");
-    // 「不可用」不是既有 6 态里的标签：读不到时不得拿它当状态说。
-    const badges = Array.from(tree.querySelectorAll(".admin-status-badge")).map((element) => element.textContent ?? "");
-    expect(badges.some((label) => label.includes("不可用"))).toBe(false);
-    expect(tree.querySelector('button[aria-label="重新读取执行体状态"]')).not.toBeNull();
-    // 读取失败时仍列出候选（编译期事实），只是状态未知。
-    for (const candidate of DEPLOY_PLUGIN_TREE.executionBodies) {
-        expect(text).toContain(candidate.displayName);
-    }
 });

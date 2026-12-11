@@ -217,6 +217,15 @@ const parentByKey = new Map(allFeatureRows.flatMap((row) => (row.children || [])
 /** 每个功能属于哪一组（类型标签的来源）。 */
 const groupByRowKey = new Map(allFeatureRows.map((row) => [row.key, featureGroups.find((group) => groupRows(group).includes(row))!]));
 
+/**
+ * flag key → 功能的中文名（**功能开关文案的事实源**）。
+ *
+ * 插件市场页的抽屉与依赖树都从这里取名，不另抄一份：
+ * 同一个能力在「功能开放」与「插件市场」两处必须叫同一个名字，
+ * 否则管理员分不清两个页面是不是在说同一件事。
+ */
+export const featureTitleByKey = new Map(allFeatureRows.map((row) => [row.key as string, row.title]));
+
 /** 依赖视图的一行：功能 + 它在树里的位置 + 还有哪些依赖没被这行承载。 */
 export type DependencyNode = {
     row: FeatureRow;

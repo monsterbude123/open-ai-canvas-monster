@@ -2,13 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { App, Button } from "antd";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 
-import { agentRuntimeStatusMeta, type AgentRuntimeView } from "@/lib/agent-runtime";
 import { DEPLOY_MODULES, DEPLOY_PLUGIN_TREE } from "@/lib/deploy-modules.generated";
 import { cn } from "@/lib/utils";
-import { loadAgentRuntimes } from "@/services/api/agent-runtime";
 import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/services/api/auth";
 import { useUserStore, type FeatureAvailability } from "@/stores/use-user-store";
-import { runtimeState } from "./components/agent-runtime-card";
 import { AdminPageFrame } from "./components/admin-shell";
 import { AdminStatusBadge } from "./components/admin-ui";
 import { PluginMarketDrawer } from "./components/plugin-market-drawer";
@@ -18,65 +15,36 @@ import { PluginMarketTree, pluginRuntimeFlags, type ExecutionBodyRow, type Plugi
 type ExecutionBodyCandidate = (typeof DEPLOY_PLUGIN_TREE.executionBodies)[number];
 
 /**
- * 候选执行体与运行期状态合成成市场树里的行。
+ * 候选执行体合成成市场树里的读模型。
  *
  * join 规则写死（不留给实现者临场判断）：
- *   - 候选在运行期清单里没有对应项 → 显示既有 6 态里对应的那一态（CLI 型 → CLI 未安装，
- *     内置型 → 适配器未接入），不新造状态；
- *   - 运行期清单里有、但不在生成物的候选集合里 → 忽略（生成物是候选的唯一来源）；
- *   - 运行期清单读取失败（runtimes 为 null）→ 状态未知（statusKnown = false），
- *     页面显示「读取失败」+ 重试，不显示成「不可用」。
+ *   - 候选集合 = 生成物里的清单（前端不另抄一份）；
+ *   - 「已接入生产路径」按候选自己的 integration 字段计数（编译期事实）；
+ *   - 默认执行体读生成物的 defaultExecutionBody（页面不写死 "pi"）。
+ *
+ * 边界（03-R3）：逐个执行体的运行期状态与启停配置是 Agent 运行时页的正文，
+ * 市场页不复制那份表格 —— 它只回答「默认是谁 / 这一组去哪儿配置」。
  */
-export function buildExecutionBodyRows(candidates: readonly ExecutionBodyCandidate[], defaultKey: string, runtimes: AgentRuntimeView[] | null): ExecutionBodyRow[] {
-    return candidates.map((candidate) => {
-        const runtime = runtimes?.find((item) => item.key === candidate.key);
-        if (!runtimes) {
-            return { key: candidate.key, displayName: candidate.displayName, type: candidate.type, integration: candidate.integration, label: "", tone: "neutral", blockers: [], next: "", isDefault: candidate.key === defaultKey, statusKnown: false };
-        }
-        if (!runtime) {
-            // 候选在运行期清单里没有这一项：沿用既有 6 态里对应的那一态。
-            const meta = agentRuntimeStatusMeta(candidate.type === "cli" ? "cli_missing" : "not_integrated");
-            return {
-                key: candidate.key,
-                displayName: candidate.displayName,
-                type: candidate.type,
-                integration: candidate.integration,
-                label: meta.label,
-                tone: meta.tone,
-                blockers: ["运行期清单里没有这一项"],
-                next: "",
-                isDefault: candidate.key === defaultKey,
-                statusKnown: true,
-            };
-        }
-        // 判定在端、展示复用执行体管理页的 runtimeState（不在前端重算可用性）。
-        const state = runtimeState(runtime);
-        return {
-            key: candidate.key,
-            displayName: candidate.displayName,
-            type: candidate.type,
-            integration: candidate.integration,
-            label: state.label,
-            tone: state.tone,
-            blockers: state.blockers,
-            next: state.next,
-            isDefault: candidate.key === defaultKey,
-            statusKnown: true,
-        };
-    });
+export function buildExecutionBodyRows(candidates: readonly ExecutionBodyCandidate[], defaultKey: string): ExecutionBodyRow[] {
+    return candidates.map((candidate) => ({
+        key: candidate.key,
+        displayName: candidate.displayName,
+        type: candidate.type,
+        integration: candidate.integration,
+        isDefault: candidate.key === defaultKey,
+    }));
 }
 
 /**
  * 插件市场（/admin/plugin-market）：部署插件的依赖树 + 运行期热开关。
  *
- * 它管的是**部署插件**（域清单 + 依赖树），与后台已有的两个页面不是同一件事：
- *   - 「插件管理」（/admin/plugins）：运行期插件注册表（协议插件、上传插件）；
- *   - 「功能开放」（/admin/settings/features）：逐项功能开关。
- * 市场按插件分组，但开关写的仍是功能开放那一批 flag —— 只有一套开关来源（D-05）。
+ * 三个管理台页面各说各的，别混：
+ *   - 「功能开放」= 前台**能力**开关清单（逐项 flag）；
+ *   - 「插件市场」= 部署**插件**清单（哪个插件进了本档位、依赖谁、能整组热开关）；
+ *   - 「Agent 运行时」= **执行体**配置（绑渠道、绑模型、启停）。
+ * 市场按插件分组，但开关写的仍是功能开放那一批 flag —— 只有一套开关状态（D-05）。
  *
  * 数据来自 03-01 落进生成物的两件事实：树结构（DEPLOY_PLUGIN_TREE）与本档位装载位（DEPLOY_MODULES）。
- * 执行体分组是**只读**的：候选与默认来自生成物（编译期），可用性来自既有执行体清单（运行期），
- * 配置入口仍然只有既有执行体管理页那一个。
  */
 export default function PluginMarketPage() {
     const { message } = App.useApp();
@@ -87,8 +55,6 @@ export default function PluginMarketPage() {
     const [loadError, setLoadError] = useState("");
     const [savingId, setSavingId] = useState("");
     const [selectedId, setSelectedId] = useState("");
-    const [runtimes, setRuntimes] = useState<AgentRuntimeView[] | null>(null);
-    const [runtimeError, setRuntimeError] = useState("");
 
     const nodes = DEPLOY_PLUGIN_TREE.nodes;
     const byId = useMemo(() => new Map<string, PluginTreeNode>(nodes.map((node) => [node.id, node])), [nodes]);
@@ -97,23 +63,8 @@ export default function PluginMarketPage() {
     const modules: Readonly<Record<string, boolean>> = DEPLOY_MODULES;
     const moduleCount = Object.keys(modules).length;
     const loadedCount = Object.values(modules).filter(Boolean).length;
-    // 候选与默认来自生成物（默认执行体的唯一来源）；运行期状态来自既有执行体清单。
-    const executionBodies = useMemo(() => buildExecutionBodyRows(DEPLOY_PLUGIN_TREE.executionBodies, DEPLOY_PLUGIN_TREE.defaultExecutionBody, runtimes), [runtimes]);
-
-    /** 执行体清单：走既有共享读（会话级缓存，省一轮 CLI 版本探测）。 */
-    const loadRuntimes = useCallback(async () => {
-        setRuntimeError("");
-        try {
-            setRuntimes(await loadAgentRuntimes());
-        } catch (cause) {
-            setRuntimes(null);
-            setRuntimeError(cause instanceof Error ? cause.message : "读取 Agent 运行时清单失败");
-        }
-    }, []);
-
-    useEffect(() => {
-        void loadRuntimes();
-    }, [loadRuntimes]);
+    // 候选与默认来自生成物（默认执行体的唯一来源）。
+    const executionBodies = useMemo(() => buildExecutionBodyRows(DEPLOY_PLUGIN_TREE.executionBodies, DEPLOY_PLUGIN_TREE.defaultExecutionBody), []);
 
     const load = useCallback(
         async (initial = false) => {
@@ -172,7 +123,7 @@ export default function PluginMarketPage() {
     return (
         <AdminPageFrame
             title="插件市场"
-            description="部署插件（域清单 + 依赖树）：按插件看它提供什么能力、依赖谁，并在这里热开关"
+            description="部署插件清单：哪个插件进了本档位、依赖谁、能否整组热开关（开关写的仍是「功能开放」那批 flag）。执行体配置在「Agent 运行时」，运行期插件注册表在「插件管理」"
             scroll
             actions={
                 <div className="flex items-center gap-2">
@@ -184,11 +135,6 @@ export default function PluginMarketPage() {
             }
         >
             <div className="flex flex-col gap-3">
-                <p className="text-xs leading-relaxed text-[var(--admin-text-secondary)]">
-                    这里管的是<strong className="text-[var(--admin-text)]">部署插件</strong>（域清单 + 依赖树）。它与「插件管理」（运行期插件注册表）、「功能开放」（逐项功能开关）不是同一件事：市场按插件分组，开关写的仍是功能开放那一批 flag，只有
-                    一处开关状态。
-                </p>
-
                 {loadError ? (
                     <div className="flex items-start gap-2 text-xs" role="alert" style={{ color: "var(--admin-status-error)" }}>
                         <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
@@ -205,18 +151,10 @@ export default function PluginMarketPage() {
                     </p>
                 ) : null}
 
-                <PluginMarketTree
-                    nodes={nodes}
-                    modules={DEPLOY_MODULES}
-                    features={features}
-                    selectedId={selectedId}
-                    onSelect={(node) => setSelectedId(node.id)}
-                    onTogglePlugin={togglePlugin}
-                    savingId={savingId}
-                    executionBodies={executionBodies}
-                    runtimeError={runtimeError}
-                    onRetryRuntime={() => void loadRuntimes()}
-                />
+                {/* 表格骨架：外框用 --admin-card-border，数据行用 --admin-row-border（管理台规范 §2）。 */}
+                <div className="overflow-hidden rounded-[var(--admin-radius-lg)] border border-[var(--admin-card-border)] bg-[var(--admin-surface)]">
+                    <PluginMarketTree nodes={nodes} modules={DEPLOY_MODULES} features={features} selectedId={selectedId} onSelect={(node) => setSelectedId(node.id)} onTogglePlugin={togglePlugin} savingId={savingId} executionBodies={executionBodies} />
+                </div>
             </div>
 
             <PluginMarketDrawer node={selected} nodes={nodes} modules={DEPLOY_MODULES} features={features} open={Boolean(selected)} onClose={() => setSelectedId("")} onToggleCapability={toggleCapability} savingId={savingId} />
